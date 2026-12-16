@@ -149,7 +149,9 @@ private struct Fixtures: Decodable {
     let priority: [PriorityCase]
     let templates: [TemplateCase]
     let eventSequences: [EventSequence]
+    let crossingEventSequences: [CrossingEventSequence]
     let approachSequences: [ApproachSequence]
+    let egoApproachSequences: [EgoApproachSequence]
     let sceneSequences: [SceneSequence]
 }
 
@@ -162,6 +164,9 @@ private struct FixtureDetection: Decodable {
     let areaRatio: Double
     let verticalRatio: Double
     let approaching: Bool
+    let trackId: Int?
+    /// Only in the crossing fixtures: the tracker flagged the approach from the side (R2).
+    let crossing: Bool?
 
     func sceneDetection(frameWidth: Double, koreanLabel overrideLabel: String? = nil) -> SceneDetection {
         var detection = SceneDetection(
@@ -175,6 +180,8 @@ private struct FixtureDetection: Decodable {
             verticalRatio: verticalRatio
         )
         detection.approaching = approaching
+        detection.trackID = trackId
+        detection.crossing = crossing ?? false
         return detection
     }
 }
@@ -243,6 +250,27 @@ private struct EventSequence: Decodable {
     let frames: [EventFrame]
 }
 
+private struct CrossingExpectedEvent: Decodable {
+    let event: String
+    let label: String
+    let position: String
+    let message: String
+    let trackId: Int
+    /// The chosen event's detection still carries the crossing flag (it lasts for the approach).
+    let crossing: Bool
+}
+
+private struct CrossingEventFrame: Decodable {
+    let now: Double
+    let detections: [FixtureDetection]
+    let events: [CrossingExpectedEvent]
+}
+
+private struct CrossingEventSequence: Decodable {
+    let cooldowns: CooldownFixture
+    let frames: [CrossingEventFrame]
+}
+
 private struct ApproachDetection: Decodable {
     let label: String
     let bbox: [Double]
@@ -252,16 +280,41 @@ private struct ExpectedAlert: Decodable {
     let index: Int
     let trackId: Int
     let growthRatio: Double
+    /// Only in the ego-motion fixtures: flagged by the sideways trend.
+    let crossing: Bool?
 }
 
 private struct ApproachFrame: Decodable {
     let now: Double
     let detections: [ApproachDetection]
+    let trackIds: [Int]
     let alerts: [ExpectedAlert]
 }
 
 private struct ApproachSequence: Decodable {
     let frames: [ApproachFrame]
+}
+
+private struct EgoFixture: Decodable {
+    let speed: Double
+    let focalLength: Double
+    let pitch: Double
+    let cameraYaw: Double?
+}
+
+private struct EgoApproachFrame: Decodable {
+    let now: Double
+    let detections: [ApproachDetection]
+    let ego: EgoFixture?
+    let distances: [Double?]
+    /// The walking direction the tracker used, as a hexadecimal float (exact), nil for none.
+    let heading: String?
+    let trackIds: [Int]
+    let alerts: [ExpectedAlert]
+}
+
+private struct EgoApproachSequence: Decodable {
+    let frames: [EgoApproachFrame]
 }
 
 private struct RawFixture: Decodable {
@@ -276,6 +329,7 @@ private struct ExpectedSceneDetection: Decodable {
     let approaching: Bool
     let riskScore: Int
     let riskLevel: String
+    let trackId: Int
 }
 
 private struct SceneFrame: Decodable {
@@ -358,13 +412,66 @@ func runGuidanceParityTests(fixturesURL: URL) {
         }
     }
 
+    for (sequenceIndex, sequence) in fixtures.crossingEventSequences.enumerated() {
+        let cooldowns = GuidanceEventTracker.Cooldowns(
+            global: sequence.cooldowns.global,
+            object: sequence.cooldowns.object,
+            situation: sequence.cooldowns.situation,
+            signature: sequence.cooldowns.signature,
+            staleAfter: sequence.cooldowns.staleAfter
+        )
+        let tracker = GuidanceEventTracker(cooldowns: cooldowns, random: { _ in 0 })
+        for (frameIndex, frame) in sequence.frames.enumerated() {
+            let detections = GuidanceRules.enrichAndPrioritize(frame.detections.map { $0.sceneDetection(frameWidth: frameWidth) })
+            let actual = tracker.chooseEvents(detections, now: frame.now).map {
+                "\($0.type.rawValue)|\($0.detection.label)|\($0.detection.position.rawValue)|\($0.message)|" +
+                    "\($0.detection.trackID ?? -1)|\($0.detection.crossing)"
+            }
+            let expected = frame.events.map { "\($0.event)|\($0.label)|\($0.position)|\($0.message)|\($0.trackId)|\($0.crossing)" }
+            expect(actual == expected, "crossing_event_sequences[\(sequenceIndex)][\(frameIndex)] \(actual) != \(expected)")
+        }
+    }
+
     for (sequenceIndex, sequence) in fixtures.approachSequences.enumerated() {
         let tracker = ApproachTracker(minGrowthRatio: 1.28)
         for (frameIndex, frame) in sequence.frames.enumerated() {
-            let alerts = tracker.update(frame.detections.map { (label: $0.label, bbox: box($0.bbox)) }, now: frame.now)
-            let actual = alerts.map { "\($0.detectionIndex)|\($0.trackID)|\($0.growthRatio)" }
+            let tracked = tracker.update(
+                frame.detections.map { (label: $0.label, bbox: box($0.bbox)) },
+                frameWidth: fixtures.frameWidth,
+                frameHeight: fixtures.frameHeight,
+                now: frame.now
+            )
+            let name = "approach_sequences[\(sequenceIndex)][\(frameIndex)]"
+            expect(tracked.map(\.trackID) == frame.trackIds, "\(name) track ids \(tracked.map(\.trackID)) != \(frame.trackIds)")
+            let actual = tracked.enumerated().compactMap { index, track in
+                track.growthRatio.map { "\(index)|\(track.trackID)|\($0)" }
+            }
             let expected = frame.alerts.map { "\($0.index)|\($0.trackId)|\($0.growthRatio)" }
-            expect(actual == expected, "approach_sequences[\(sequenceIndex)][\(frameIndex)] \(actual) != \(expected)")
+            expect(actual == expected, "\(name) \(actual) != \(expected)")
+        }
+    }
+
+    for (sequenceIndex, sequence) in fixtures.egoApproachSequences.enumerated() {
+        let tracker = ApproachTracker(minGrowthRatio: 1.28)
+        for (frameIndex, frame) in sequence.frames.enumerated() {
+            let tracked = tracker.update(
+                frame.detections.map { (label: $0.label, bbox: box($0.bbox)) },
+                frameWidth: fixtures.frameWidth,
+                frameHeight: fixtures.frameHeight,
+                now: frame.now,
+                ego: frame.ego.map { EgoMotion(speed: $0.speed, focalLength: $0.focalLength, pitch: $0.pitch, cameraYaw: $0.cameraYaw) },
+                distances: frame.distances
+            )
+            let name = "ego_approach_sequences[\(sequenceIndex)][\(frameIndex)]"
+            let expectedHeading = frame.heading.flatMap { Double($0) }
+            expect(frame.heading == nil || expectedHeading != nil, "\(name) unreadable heading \(frame.heading ?? "")")
+            expect(tracker.currentHeading == expectedHeading, "\(name) walking direction \(String(describing: tracker.currentHeading)) != \(String(describing: expectedHeading))")
+            expect(tracked.map(\.trackID) == frame.trackIds, "\(name) track ids \(tracked.map(\.trackID)) != \(frame.trackIds)")
+            let actual = tracked.enumerated().compactMap { index, track in
+                track.growthRatio.map { "\(index)|\(track.trackID)|\($0)|\(track.crossing)" }
+            }
+            let expected = frame.alerts.map { "\($0.index)|\($0.trackId)|\($0.growthRatio)|\($0.crossing ?? false)" }
+            expect(actual == expected, "\(name) \(actual) != \(expected)")
         }
     }
 
@@ -378,10 +485,10 @@ func runGuidanceParityTests(fixturesURL: URL) {
             expect(result.voiceGuide == frame.voiceGuide, "\(name) voice guide \"\(result.voiceGuide)\" != \"\(frame.voiceGuide)\"")
 
             let actual = result.detections.map {
-                "\($0.label)|\($0.position.rawValue)|\($0.approaching)|\($0.riskScore)|\($0.riskLevel.rawValue)"
+                "\($0.label)|\($0.position.rawValue)|\($0.approaching)|\($0.riskScore)|\($0.riskLevel.rawValue)|\($0.trackID ?? -1)"
             }
             let expected = frame.detections.map {
-                "\($0.label)|\($0.position)|\($0.approaching)|\($0.riskScore)|\($0.riskLevel)"
+                "\($0.label)|\($0.position)|\($0.approaching)|\($0.riskScore)|\($0.riskLevel)|\($0.trackId)"
             }
             expect(actual == expected, "\(name) detections \(actual) != \(expected)")
         }
@@ -390,9 +497,12 @@ func runGuidanceParityTests(fixturesURL: URL) {
     let sceneFrames = fixtures.sceneSequences.reduce(0) { $0 + $1.frames.count }
     let spokenFrames = fixtures.sceneSequences.reduce(0) { $0 + $1.frames.filter { !$0.voiceGuide.isEmpty }.count }
     let approachAlerts = fixtures.approachSequences.reduce(0) { $0 + $1.frames.reduce(0) { $0 + $1.alerts.count } }
+    let crossingEvents = fixtures.crossingEventSequences.reduce(0) { $0 + $1.frames.reduce(0) { $0 + $1.events.filter(\.crossing).count } }
+    let egoAlerts = fixtures.egoApproachSequences.reduce(0) { $0 + $1.frames.reduce(0) { $0 + $1.alerts.count } }
     print(
         "guidance parity: \(fixtures.rules.count) rule cases, \(fixtures.priority.count) orderings, " +
         "\(fixtures.templates.count) template cases, \(fixtures.eventSequences.count) event sequences, " +
-        "\(approachAlerts) approach alerts, \(sceneFrames) scene frames (\(spokenFrames) with speech)"
+        "\(fixtures.crossingEventSequences.count) with crossing movers (\(crossingEvents) crossing events), " +
+        "\(approachAlerts) approach alerts, \(egoAlerts) with walking speed, \(sceneFrames) scene frames (\(spokenFrames) with speech)"
     )
 }

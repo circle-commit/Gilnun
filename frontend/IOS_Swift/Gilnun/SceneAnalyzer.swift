@@ -3,13 +3,34 @@ import Foundation
 
 nonisolated struct LiveSceneResult {
     /// Sentence to speak now; empty when nothing new is worth announcing.
-    let voiceGuide: String
+    var voiceGuide: String
     /// Highest risk level among the announced objects, used to decide whether to interrupt speech.
     let voiceUrgency: RiskLevel
     /// Detections sorted by guidance priority (riskiest first).
     let detections: [SceneDetection]
     /// Anything solid in the walking path within reach, from LiDAR depth.
     var closeObstacle: CloseObstacle?
+    /// The sentence starts with a warning to stop for an obstacle within a meter.
+    var isStopWarning = false
+    /// It says that what the sentence before named is now coming at the user in the walking line.
+    var isApproachFollowUp = false
+    /// It tells a mover crossing in from the side, raised for that; how it ranks without the raise.
+    var withoutCrossing: SpeechPriority.Plain?
+    /// It warns of a mover coming at the user in the walking line, not from the side.
+    var isInLineApproach = false
+    /// The walking direction the approach tracker used (camera-yaw radians), nil for the frame's
+    /// middle column. For field-test traces.
+    var walkingHeading: Double?
+    /// What the trackers recorded as spoken for this sentence. Hand it to
+    /// `SceneAnalyzer.forget(_:)` if the sentence is never heard.
+    var speechToken: SceneAnalyzer.SpeechToken?
+
+    var speechPriority: SpeechPriority {
+        SpeechPriority(
+            urgency: voiceUrgency, isStopWarning: isStopWarning, isApproachFollowUp: isApproachFollowUp,
+            withoutCrossing: withoutCrossing, isInLineApproach: isInLineApproach
+        )
+    }
 
     static let empty = LiveSceneResult(voiceGuide: "", voiceUrgency: .low, detections: [])
 }
@@ -51,21 +72,45 @@ nonisolated final class SceneAnalyzer {
         "power_controller": "전기 분전함",
     ]
 
+    /// What the trackers recorded for one spoken sentence.
+    nonisolated struct SpeechToken {
+        fileprivate let generation: Int
+        fileprivate let events: [GuidanceEventTracker.Commit]
+        fileprivate let obstacle: CloseObstacleTracker.Commit?
+    }
+
     /// Boxes smaller than 1% of the frame are ignored.
     private static let minimumAreaRatio = 0.01
 
     private let approachTracker = ApproachTracker(minGrowthRatio: 1.28)
     private let eventTracker: GuidanceEventTracker
     private let obstacleTracker = CloseObstacleTracker()
+    /// Changes on every reset, so tokens from before it are ignored.
+    private var generation = 0
 
     init(eventTracker: GuidanceEventTracker = GuidanceEventTracker(calmerSpeech: true)) {
         self.eventTracker = eventTracker
     }
 
     func reset() {
+        generation += 1
         approachTracker.reset()
         eventTracker.reset()
         obstacleTracker.reset()
+    }
+
+    /// The sentence was never heard: the speech queue dropped it or something cut it off.
+    /// Undoes what the trackers recorded for it, so a later frame announces the same thing
+    /// again if it still holds.
+    func forget(_ token: SpeechToken) {
+        guard token.generation == generation else { return }
+
+        for commit in token.events.reversed() {
+            eventTracker.rollback(commit)
+        }
+        if let obstacle = token.obstacle {
+            obstacleTracker.rollback(obstacle)
+        }
     }
 
     /// - Parameters:
@@ -74,12 +119,19 @@ nonisolated final class SceneAnalyzer {
     ///   - depth: LiDAR depth for the same frame, when the device has a LiDAR camera.
     ///   - gravity: CoreMotion gravity in device coordinates, needed to find close
     ///     obstacles in the depth.
+    ///   - walkingSpeed: The user's walking speed (m/s) from `WalkingSpeedEstimator`, nil when
+    ///     unknown. With it, the focal length and gravity, things the user merely walks toward
+    ///     are not taken for coming closer.
+    ///   - focalLength: The camera's focal length in `frameSize` pixels.
     func analyze(
         _ rawDetections: [RawDetection],
         frameSize: CGSize,
         now: TimeInterval,
         depth: DepthMap? = nil,
-        gravity: (x: Double, y: Double, z: Double)? = nil
+        gravity: (x: Double, y: Double, z: Double)? = nil,
+        walkingSpeed: Double? = nil,
+        focalLength: Double? = nil,
+        cameraYaw: Double? = nil
     ) -> LiveSceneResult {
         let frameWidth = Double(frameSize.width)
         let frameHeight = Double(frameSize.height)
@@ -110,10 +162,27 @@ nonisolated final class SceneAnalyzer {
             )
         }
 
-        let alerts = approachTracker.update(detections.map { (label: $0.label, bbox: $0.bbox) }, now: now)
-        for alert in alerts {
-            detections[alert.detectionIndex].approaching = true
-            detections[alert.detectionIndex].growthRatio = alert.growthRatio
+        // Walking speed, focal length and gravity together let the tracker take the user's own
+        // walking out of the box growth; without any of them it works as before.
+        var ego: EgoMotion?
+        if let walkingSpeed, let focalLength, let gravity, let pitch = EgoMotion.pitch(gravity: gravity) {
+            ego = EgoMotion(speed: walkingSpeed, focalLength: focalLength, pitch: pitch, cameraYaw: cameraYaw)
+        }
+        let tracked = approachTracker.update(
+            detections.map { (label: $0.label, bbox: $0.bbox) },
+            frameWidth: frameWidth,
+            frameHeight: frameHeight,
+            now: now,
+            ego: ego,
+            distances: detections.map(\.distanceMeters)
+        )
+        for (index, track) in tracked.enumerated() {
+            detections[index].trackID = track.trackID
+            if let growthRatio = track.growthRatio {
+                detections[index].approaching = true
+                detections[index].growthRatio = growthRatio
+                detections[index].crossing = track.crossing
+            }
         }
 
         let prioritized = GuidanceRules.enrichAndPrioritize(detections)
@@ -122,25 +191,81 @@ nonisolated final class SceneAnalyzer {
         if let depth, let gravity {
             obstacle = CloseObstacleDetector.find(in: depth, gravity: gravity)
         }
-        // When the detector already sees it, its guidance names the object instead.
-        let unnamed = obstacle.flatMap { found in prioritized.contains { Self.detection($0, shows: found) } ? nil : found }
-        let warning = obstacleTracker.update(unnamed, now: now)
+        var events = prioritized.isEmpty ? [] : eventTracker.chooseEvents(prioritized, now: now, limit: 2)
 
-        guard !prioritized.isEmpty || obstacle != nil else { return .empty }
+        // The detector's guidance names the obstacle when a sentence placing it in front of
+        // the user is chosen now, or was announced when it was about as close. That sentence
+        // stands in for the generic warning. A detection never spoken (too unsure, not yet
+        // confirmed, or dropped from the speech queue) does not.
+        var warning: CloseObstacle?
+        var standIn: CloseObstacle?
+        var obstacleCommit: CloseObstacleTracker.Commit?
+        if let found = obstacle {
+            if events.contains(where: { $0.detection.position == .center && Self.detection($0.detection, shows: found) }) {
+                let naming = obstacleTracker.named(found, now: now, announcedNow: true)
+                obstacleCommit = naming.commit
+                // It speaks with the warning's urgency only when the warning would have been
+                // news; a repeat naming must not cut off other critical guidance.
+                standIn = naming.isNews ? found : nil
+            } else if prioritized.contains(where: { Self.detection($0, shows: found) && eventTracker.announced($0, near: found.distance) }) {
+                obstacleTracker.named(found, now: now, announcedNow: false)
+            } else {
+                warning = obstacleTracker.update(found, now: now)
+                obstacleCommit = warning == nil ? nil : obstacleTracker.lastCommit
+            }
+        } else {
+            _ = obstacleTracker.update(nil, now: now)
+        }
+
+        guard !prioritized.isEmpty || obstacle != nil else {
+            // Nothing to say, but the tracker still holds a walking direction (for the trace).
+            var empty = LiveSceneResult.empty
+            empty.walkingHeading = approachTracker.currentHeading
+            return empty
+        }
 
         // A spoken warning leaves room for one more sentence, so the speech stays short.
-        let events = prioritized.isEmpty ? [] : eventTracker.chooseEvents(prioritized, now: now, limit: warning == nil ? 2 : 1)
+        if warning != nil && events.count > 1 {
+            for extra in events.dropFirst().reversed() {
+                if let commit = extra.commit {
+                    eventTracker.rollback(commit)
+                }
+            }
+            events = Array(events.prefix(1))
+        }
+
         var sentences = events.map(\.message)
-        var urgency = events.map(\.detection.riskLevel).max() ?? .low
         if let warning {
             sentences.insert(CloseObstacleTracker.message(for: warning), at: 0)
-            urgency = max(urgency, warning.distance < 1.0 ? .critical : .high)
         }
+        // Within a meter, the sentence standing in for the warning says what the warning says
+        // first; the detector's own wording often does not ask the user to stop.
+        if let standIn, standIn.distance < 1.0, !sentences.contains(where: { $0.contains("멈춰") }) {
+            sentences.insert("멈춰 주세요.", at: 0)
+        }
+        // The warning, or the sentence that stands in for it, is as urgent as the obstacle:
+        // high within 1.5 m, and within a meter a stop warning that outranks other critical speech.
+        let urgentObstacle = warning ?? standIn
+        let priority = SpeechPriority(
+            events: events,
+            obstacleUrgency: urgentObstacle.map { $0.distance < 1.0 ? .critical : .high },
+            isStopWarning: urgentObstacle.map { $0.distance < 1.0 } ?? false
+        )
+        let commits = events.compactMap(\.commit)
+        let token = commits.isEmpty && obstacleCommit == nil
+            ? nil
+            : SpeechToken(generation: generation, events: commits, obstacle: obstacleCommit)
         return LiveSceneResult(
             voiceGuide: sentences.joined(separator: " "),
-            voiceUrgency: urgency,
+            voiceUrgency: priority.urgency,
             detections: prioritized,
-            closeObstacle: obstacle
+            closeObstacle: obstacle,
+            isStopWarning: priority.isStopWarning,
+            isApproachFollowUp: priority.isApproachFollowUp,
+            withoutCrossing: priority.withoutCrossing,
+            isInLineApproach: priority.isInLineApproach,
+            walkingHeading: approachTracker.currentHeading,
+            speechToken: token
         )
     }
 
@@ -153,5 +278,25 @@ nonisolated final class SceneAnalyzer {
     private func rounded(_ value: Double, places: Int) -> Double {
         let scale = pow(10, Double(places))
         return (value * scale).rounded(.toNearestOrEven) / scale
+    }
+}
+
+nonisolated extension SpeechPriority {
+    /// The priority of a sentence telling `events`, said after a close-obstacle warning (or the
+    /// sentence standing in for one) as urgent as `obstacleUrgency`, nil without one.
+    init(events: [GuidanceEvent], obstacleUrgency: RiskLevel? = nil, isStopWarning: Bool = false) {
+        let withObstacle = { (urgency: RiskLevel) in obstacleUrgency.map { max(urgency, $0) } ?? urgency }
+        self.init(
+            urgency: withObstacle(events.map(\.speechUrgency).max() ?? .low),
+            isStopWarning: isStopWarning,
+            isApproachFollowUp: events.contains(where: \.isApproachFollowUp)
+        )
+        if events.contains(where: \.isCrossingApproach) {
+            withoutCrossing = Plain(
+                urgency: withObstacle(events.map(\.detection.riskLevel).max() ?? .low),
+                isApproachFollowUp: events.contains { $0.isCrossingApproach ? $0.isFollowUpWithoutCrossing : $0.isApproachFollowUp }
+            )
+        }
+        isInLineApproach = events.contains(where: \.isInLineApproach)
     }
 }

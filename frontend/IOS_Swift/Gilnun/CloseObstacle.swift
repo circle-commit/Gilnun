@@ -114,14 +114,48 @@ nonisolated enum CloseObstacleDetector {
 /// Decides when to speak about a close obstacle: once it has been seen in two frames in a
 /// row, and again when it is half a meter closer than when it was last announced.
 nonisolated final class CloseObstacleTracker {
+    /// What an announcement recorded, so `rollback(_:)` can undo it if it is never heard.
+    nonisolated struct Commit: Equatable {
+        fileprivate let serial: Int
+        fileprivate let previousSpokenDistance: Double?
+        fileprivate let previousSerial: Int?
+    }
+
     private var consecutiveFrames = 0
     private var lastSeenAt = -Double.infinity
     private var spokenDistance: Double?
+    /// Which announcement set `spokenDistance`.
+    private var spokenSerial: Int?
+    private var serials = 0
+    /// Announcements withdrawn after a newer one had replaced them; never restored.
+    private var withdrawnSerials: [Int] = []
+    /// Recorded by the latest announcement `update` or `named` made.
+    private(set) var lastCommit: Commit?
 
     func reset() {
         consecutiveFrames = 0
         lastSeenAt = -.infinity
         spokenDistance = nil
+        spokenSerial = nil
+        withdrawnSerials = []
+        lastCommit = nil
+    }
+
+    /// The announcement was never heard: forget it, so the obstacle is announced again on the
+    /// next frame it is seen. Does nothing once a later announcement or a reset replaced it.
+    func rollback(_ commit: Commit) {
+        guard spokenSerial == commit.serial else {
+            withdrawnSerials = Array((withdrawnSerials + [commit.serial]).suffix(8))
+            return
+        }
+        if let previous = commit.previousSerial, withdrawnSerials.contains(previous) {
+            // The announcement before it was never heard either.
+            spokenDistance = nil
+            spokenSerial = nil
+        } else {
+            spokenDistance = commit.previousSpokenDistance
+            spokenSerial = commit.previousSerial
+        }
     }
 
     /// Returns the obstacle to announce now, if any.
@@ -131,19 +165,60 @@ nonisolated final class CloseObstacleTracker {
             if now - lastSeenAt > 1.0 {
                 consecutiveFrames = 0
                 spokenDistance = nil
+                spokenSerial = nil
             }
             return nil
         }
 
+        see(now: now)
+        forgetIfFarther(than: obstacle)
+        guard consecutiveFrames >= 2, isNews(obstacle) else { return nil }
+
+        record(distance: obstacle.distance)
+        return obstacle
+    }
+
+    /// The detector's guidance names the obstacle instead of the generic warning. It stays
+    /// seen (it has not gone anywhere); and when a sentence chosen now names it, that sentence
+    /// counts as its announcement at this distance.
+    /// - Returns: what the announcement recorded, to undo if the sentence is never heard, and
+    ///   whether a warning would have told the user something new (`isNews`).
+    @discardableResult
+    func named(_ obstacle: CloseObstacle, now: TimeInterval, announcedNow: Bool) -> (commit: Commit?, isNews: Bool) {
+        see(now: now)
+        forgetIfFarther(than: obstacle)
+        let isNews = isNews(obstacle)
+        guard announcedNow else { return (nil, isNews) }
+        return (record(distance: obstacle.distance), isNews)
+    }
+
+    /// Nothing has been announced, or the obstacle is half a meter closer than when it was.
+    private func isNews(_ obstacle: CloseObstacle) -> Bool {
+        spokenDistance.map { $0 - obstacle.distance >= 0.5 } ?? true
+    }
+
+    /// A reading clearly farther than the announced one is another obstacle: the announced one
+    /// moved out of the way, and the user has heard nothing about the one behind it.
+    private func forgetIfFarther(than obstacle: CloseObstacle) {
+        if let spokenDistance, obstacle.distance - spokenDistance > 0.3 {
+            self.spokenDistance = nil
+            spokenSerial = nil
+        }
+    }
+
+    private func see(now: TimeInterval) {
         consecutiveFrames = now - lastSeenAt <= 0.6 ? consecutiveFrames + 1 : 1
         lastSeenAt = now
-        guard consecutiveFrames >= 2 else { return nil }
+    }
 
-        if let spokenDistance, spokenDistance - obstacle.distance < 0.5 {
-            return nil
-        }
-        spokenDistance = obstacle.distance
-        return obstacle
+    @discardableResult
+    private func record(distance: Double) -> Commit {
+        serials += 1
+        let commit = Commit(serial: serials, previousSpokenDistance: spokenDistance, previousSerial: spokenSerial)
+        spokenDistance = distance
+        spokenSerial = serials
+        lastCommit = commit
+        return commit
     }
 
     static func message(for obstacle: CloseObstacle) -> String {

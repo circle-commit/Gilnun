@@ -11,9 +11,12 @@ nonisolated struct BoundingBox: Equatable {
     var area: Double { max(0, x2 - x1) * max(0, y2 - y1) }
     var centerX: Double { (x1 + x2) / 2 }
 
+    func intersectionArea(with other: BoundingBox) -> Double {
+        max(0, min(x2, other.x2) - max(x1, other.x1)) * max(0, min(y2, other.y2) - max(y1, other.y1))
+    }
+
     func intersectionOverUnion(with other: BoundingBox) -> Double {
-        let intersection = max(0, min(x2, other.x2) - max(x1, other.x1))
-            * max(0, min(y2, other.y2) - max(y1, other.y1))
+        let intersection = intersectionArea(with: other)
         let union = area + other.area - intersection
         return union > 0 ? intersection / union : 0
     }
@@ -103,7 +106,12 @@ nonisolated struct SceneDetection {
     let verticalRatio: Double
     /// Distance measured by the LiDAR camera (iPhone Pro models), nil when unavailable.
     var distanceMeters: Double?
+    /// The approach tracker's id for this object, the same in every frame while it is tracked.
+    var trackID: Int? = nil
     var approaching = false
+    /// Approaching from the side (`TrackedBox.crossing`): the guidance counts it as in the
+    /// walking line.
+    var crossing = false
     var growthRatio: Double?
     var frontDangerZone = false
     var riskScore = 0

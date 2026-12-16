@@ -54,6 +54,7 @@ struct DetailRead {
 
 final class OCRFrameAnalyzer {
     private let queue = DispatchQueue(label: "gilnun.ocr.frame-analyzer", qos: .userInitiated)
+    private let stateLock = NSLock()
     private let request = VNRecognizeTextRequest()
     /// Reads only around the text, so small print gets more of the recognizer's resolution.
     private let detailRequest = VNRecognizeTextRequest()
@@ -101,17 +102,29 @@ final class OCRFrameAnalyzer {
         )
     }
 
-    func analyze(sampleBuffer: CMSampleBuffer, completion: @escaping (OCRFrameAnalysis) -> Void) {
-        let now = Date()
-        guard now.timeIntervalSince(lastAnalysisDate) >= minimumFrameInterval else { return }
-        guard !isAnalyzing else { return }
-        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+    func reset(_ onQueue: (() -> Void)? = nil) {
+        queue.async { [weak self] in
+            self?.previousLumaSample = nil
+            onQueue?()
+        }
+    }
 
-        lastAnalysisDate = now
-        isAnalyzing = true
+    func analyze(sampleBuffer: CMSampleBuffer, completion: @escaping (OCRFrameAnalysis) -> Void) {
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let now = Date()
+        let acquired = stateLock.withLock { () -> Bool in
+            guard !isAnalyzing, now.timeIntervalSince(lastAnalysisDate) >= minimumFrameInterval else {
+                return false
+            }
+            lastAnalysisDate = now
+            isAnalyzing = true
+            return true
+        }
+        guard acquired else { return }
 
         queue.async { [weak self] in
             guard let self else { return }
+            defer { self.stateLock.withLock { self.isAnalyzing = false } }
 
             let sample = self.lumaSample(from: pixelBuffer)
             let blurScore = self.blurScore(from: sample)
@@ -139,18 +152,13 @@ final class OCRFrameAnalyzer {
             )
 
             completion(analysis)
-            // After the completion, so frames wait while it reads a frame in detail.
-            self.isAnalyzing = false
         }
     }
 
     private func preferredRecognitionLanguages(for request: VNRecognizeTextRequest) -> [String] {
         let preferred = ["ko-KR", "en-US"]
 
-        guard let supported = try? VNRecognizeTextRequest.supportedRecognitionLanguages(
-            for: request.recognitionLevel,
-            revision: request.revision
-        ) else {
+        guard let supported = try? request.supportedRecognitionLanguages() else {
             return preferred
         }
 

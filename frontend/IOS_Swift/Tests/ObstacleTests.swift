@@ -159,14 +159,106 @@ private func runObstacleAnalyzerTests() {
     let person = RawDetection(label: "person", confidence: 0.9, bbox: BoundingBox(x1: 340, y1: 500, x2: 740, y2: 1500))
     let named = SceneAnalyzer()
     var spoken: [String] = []
+    var standIn: LiveSceneResult?
     // Later timestamps: guidance waits 1.5 s after time zero before its first sentence.
     for (index, time) in [100.0, 100.2, 100.4].enumerated() {
         let result = named.analyze([person], frameSize: frame, now: time, depth: depth, gravity: scene.gravity)
         expect(result.closeObstacle != nil, "analyzer obstacle: still shown with a detection (frame \(index + 1))")
         spoken.append(result.voiceGuide)
+        if result.voiceGuide.contains("사람") {
+            standIn = result
+        }
     }
     expect(!spoken.joined().contains("장애물이"), "analyzer obstacle: no generic warning when the detector names it: \(spoken)")
     expect(spoken.joined().contains("사람"), "analyzer obstacle: the detector's guidance speaks instead: \(spoken)")
+    expect(standIn?.isStopWarning == true && standIn?.voiceUrgency == .critical, "analyzer obstacle: the sentence standing in for a stop warning has its priority")
+    expect(standIn?.voiceGuide.contains("멈춰 주세요") == true, "analyzer obstacle: the sentence standing in for a stop warning asks the user to stop: \(String(describing: standIn?.voiceGuide))")
+
+    // Named after the warning already said it: a repeat, so no stop priority that could cut off
+    // other critical speech.
+    let warnedFirst = SceneAnalyzer()
+    _ = warnedFirst.analyze([], frameSize: frame, now: 100.0, depth: depth, gravity: scene.gravity)
+    expect(warnedFirst.analyze([], frameSize: frame, now: 100.2, depth: depth, gravity: scene.gravity).isStopWarning, "analyzer obstacle: the warning comes first")
+    var repeatNaming: LiveSceneResult?
+    for time in [100.4, 100.6, 100.8] {
+        let result = warnedFirst.analyze([person], frameSize: frame, now: time, depth: depth, gravity: scene.gravity)
+        if result.voiceGuide.contains("사람") {
+            repeatNaming = result
+        }
+    }
+    expect(repeatNaming != nil && repeatNaming?.isStopWarning == false, "analyzer obstacle: naming an obstacle already warned about is no stop warning")
+
+    // The same person's box drifts into the next 192 px bucket, whose record never spoke: the
+    // naming sentence still stands, so the generic warning does not repeat it.
+    let drifted = RawDetection(label: "person", confidence: 0.9, bbox: BoundingBox(x1: 380, y1: 500, x2: 780, y2: 1500))
+    var driftSpoken: [String] = []
+    for time in [101.0, 101.2, 101.4, 101.6] {
+        driftSpoken.append(named.analyze([drifted], frameSize: frame, now: time, depth: depth, gravity: scene.gravity).voiceGuide)
+    }
+    expect(!driftSpoken.joined().contains("장애물이"), "analyzer obstacle: a box drifting across a bucket edge does not repeat the warning: \(driftSpoken)")
+
+    // A detection that is never spoken does not stand in for the warning: at 0.45 a pole is
+    // too unsure to be named (such labels need 0.55), so the depth warning still comes.
+    let unsurePole = RawDetection(label: "pole", confidence: 0.45, bbox: BoundingBox(x1: 340, y1: 500, x2: 740, y2: 1500))
+    let unsure = SceneAnalyzer()
+    var unsureSpoken: [String] = []
+    for time in [100.0, 100.2, 100.4] {
+        unsureSpoken.append(unsure.analyze([unsurePole], frameSize: frame, now: time, depth: depth, gravity: scene.gravity).voiceGuide)
+    }
+    expect(unsureSpoken.joined().contains("멈춰 주세요"), "analyzer obstacle: an unsure detection that is not spoken does not hide the warning: \(unsureSpoken)")
+
+    // Named while far away is not named now: the person was announced at about 4 m, and the
+    // depth now finds it within a meter.
+    let far = render(Scene(boxes: [WorldBox(ahead: 3.8...4.1, across: -0.3...0.3, height: -1.2...0.5)]))
+    let walking = SceneAnalyzer()
+    var farSpoken: [String] = []
+    for time in [100.0, 100.2] {
+        farSpoken.append(walking.analyze([person], frameSize: frame, now: time, depth: far, gravity: scene.gravity).voiceGuide)
+    }
+    expect(farSpoken.joined().contains("사람"), "analyzer obstacle: the person is announced while far: \(farSpoken)")
+    var nearSpoken: [String] = []
+    for time in [101.0, 101.2] {
+        nearSpoken.append(walking.analyze([person], frameSize: frame, now: time, depth: depth, gravity: scene.gravity).voiceGuide)
+    }
+    expect(nearSpoken.last == "멈춰 주세요. 바로 앞에 장애물이 있어요.", "analyzer obstacle: an announcement from far away does not hide the warning up close: \(nearSpoken)")
+
+    // A warning leaves room for one sentence: the other event is handed back and comes next.
+    let crowd = SceneAnalyzer(eventTracker: GuidanceEventTracker(cooldowns: .init(global: 0, object: 0, situation: 0, signature: 0)) { _ in 0 })
+    let leftCar = RawDetection(label: "car", confidence: 0.9, bbox: BoundingBox(x1: 40, y1: 800, x2: 300, y2: 1100))
+    let rightCar = RawDetection(label: "car", confidence: 0.9, bbox: BoundingBox(x1: 780, y1: 800, x2: 1040, y2: 1100))
+    _ = crowd.analyze([], frameSize: frame, now: 1.0, depth: depth, gravity: scene.gravity)
+    let crowded = crowd.analyze([leftCar, rightCar], frameSize: frame, now: 1.2, depth: depth, gravity: scene.gravity).voiceGuide
+    let saidSides = ["왼쪽", "오른쪽"].filter { crowded.contains($0) }
+    expect(crowded.hasPrefix("멈춰 주세요.") && saidSides.count == 1, "analyzer obstacle: the warning plus one sentence, got \(crowded)")
+    let following = crowd.analyze([leftCar, rightCar], frameSize: frame, now: 1.4, depth: depth, gravity: scene.gravity).voiceGuide
+    let otherSide = saidSides.first == "왼쪽" ? "오른쪽" : "왼쪽"
+    expect(following.contains(otherSide) && !following.contains("장애물이"), "analyzer obstacle: the sentence left out comes next, got \(following)")
+
+    // The warning's sentence is never heard (the speech queue dropped it): it comes again.
+    let dropped = SceneAnalyzer()
+    _ = dropped.analyze([], frameSize: frame, now: 1.0, depth: depth, gravity: scene.gravity)
+    let spokenOnce = dropped.analyze([], frameSize: frame, now: 1.2, depth: depth, gravity: scene.gravity)
+    expect(spokenOnce.isStopWarning && spokenOnce.speechToken != nil, "analyzer obstacle: a stop warning comes with a token")
+    expect(spokenOnce.speechPriority > SpeechPriority(urgency: .critical), "analyzer obstacle: a stop warning outranks other critical guidance")
+    expect(dropped.analyze([], frameSize: frame, now: 1.4, depth: depth, gravity: scene.gravity).voiceGuide.isEmpty, "analyzer obstacle: not repeated once heard")
+    if let token = spokenOnce.speechToken {
+        dropped.forget(token)
+    }
+    let repeated = dropped.analyze([], frameSize: frame, now: 1.6, depth: depth, gravity: scene.gravity).voiceGuide
+    expect(repeated == "멈춰 주세요. 바로 앞에 장애물이 있어요.", "analyzer obstacle: a warning never heard is spoken again, got \(repeated)")
+
+    // A token from before a reset changes nothing.
+    let resetting = SceneAnalyzer()
+    _ = resetting.analyze([], frameSize: frame, now: 1.0, depth: depth, gravity: scene.gravity)
+    let beforeReset = resetting.analyze([], frameSize: frame, now: 1.2, depth: depth, gravity: scene.gravity)
+    resetting.reset()
+    _ = resetting.analyze([], frameSize: frame, now: 2.0, depth: depth, gravity: scene.gravity)
+    let afterReset = resetting.analyze([], frameSize: frame, now: 2.2, depth: depth, gravity: scene.gravity)
+    expect(!afterReset.voiceGuide.isEmpty, "analyzer obstacle: announced afresh after a reset")
+    if let token = beforeReset.speechToken {
+        resetting.forget(token)
+    }
+    expect(resetting.analyze([], frameSize: frame, now: 2.4, depth: depth, gravity: scene.gravity).voiceGuide.isEmpty, "analyzer obstacle: a token from before a reset is ignored")
 
     // Without gravity there is no obstacle check, exactly as before.
     let noGravity = SceneAnalyzer().analyze([], frameSize: frame, now: 1.0, depth: depth)

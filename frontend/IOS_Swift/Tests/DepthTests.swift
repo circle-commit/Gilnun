@@ -137,12 +137,13 @@ private func runDistanceGuidanceTests() {
     let measured = GuidanceRules.detectionMessage(for: bench, eventType: .newObject) { _ in 0 }
     expect(measured.hasSuffix(" 약 2미터 거리예요."), "message with LiDAR ends with the distance: \(measured)")
 
-    // Announced again once the object is a meter closer than when it was announced.
+    // Announced again once the object in the walking line is a meter closer than when it was
+    // announced.
     let tracker = GuidanceEventTracker(cooldowns: .init(global: 0, object: 0, situation: 0, signature: 0)) { _ in 0 }
     var now = 50.0
     func frame(_ meters: Double) -> [GuidanceEvent] {
         now += 0.2
-        var detection = depthDetection("bench", position: .left, areaRatio: 0.05, verticalRatio: 0.7)
+        var detection = depthDetection("bench", position: .center, areaRatio: 0.05, verticalRatio: 0.7)
         detection.distanceMeters = meters
         return tracker.chooseEvents(GuidanceRules.enrichAndPrioritize([detection]), now: now)
     }
