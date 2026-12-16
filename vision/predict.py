@@ -201,7 +201,7 @@ def run_video_with_approach_alerts(detector: SidewalkYoloDetector, source: str) 
             Detection(pred.label, pred.confidence, pred.bbox_xyxy)
             for pred in predictions
         ]
-        alerts = tracker.update(detections, frame_width=frame.shape[1])
+        alerts = tracker.update(detections, frame_width=frame.shape[1], frame_height=frame.shape[0])
         for alert in alerts:
             print(asdict(alert))
 
