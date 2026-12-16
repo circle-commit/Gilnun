@@ -220,7 +220,7 @@ object GuidanceRules {
                 CENTER_APPROACHING -> context.approaching && isCenter
                 CRITICAL_FRONT -> risk == RiskLevel.CRITICAL && isCenter && isNear
                 SIDE_APPROACHING -> context.approaching && !isCenter
-                SIDE_PERSON -> context.objectGroup == ObjectGroup.PERSON && !isCenter
+                SIDE_PERSON -> !context.approaching && context.objectGroup == ObjectGroup.PERSON && !isCenter
                 FRONT_VEHICLE -> !context.approaching && context.objectGroup == ObjectGroup.VEHICLE && isCenter && risk != RiskLevel.CRITICAL
                 FRONT_HIGH_RISK -> !context.approaching && isCenter && risk >= RiskLevel.HIGH
                 HIGH_RISK -> !context.approaching && risk == RiskLevel.HIGH

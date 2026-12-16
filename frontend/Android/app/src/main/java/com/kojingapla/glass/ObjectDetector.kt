@@ -126,7 +126,7 @@ class ObjectDetector(modelBytes: ByteArray, threads: Int = 4) : AutoCloseable {
                     bestClass = classIndex
                 }
             }
-            if (bestScore <= confidenceThreshold) continue
+            if (bestScore < confidenceThreshold) continue
 
             val centerX = prediction[0, anchor].toDouble()
             val centerY = prediction[1, anchor].toDouble()
