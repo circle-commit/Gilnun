@@ -32,7 +32,8 @@ func runDetectorTests(modelURL: URL, goldenURL: URL, repoRoot: URL) {
 
     let context = CIContext()
     let paths: [(name: String, maxConfidenceGap: Double, prepare: (CIImage) -> CIImage?)] = [
-        ("jpeg", 0.06, { $0 }),
+        // Core ML FP16 (ANE on device vs CPU/GPU on CI runners) + CIImage bilinear resize vs FP32 PyTorch + OpenCV.
+        ("jpeg", 0.08, { $0 }),
         // 4:2:0 YUV chroma subsampling + CIImage bilinear resize shifts thin-object scores slightly more than RGB JPEG.
         ("camera", 0.12, { cameraFrame(from: $0, context: context) }),
     ]
