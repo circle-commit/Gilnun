@@ -32,7 +32,9 @@ object GuidanceRules {
 
     val highestRiskLabels = setOf("car", "truck", "bus")
     val highRiskLabels = setOf("motorcycle", "scooter", "bicycle")
-    val mediumHighRiskLabels = setOf("bollard", "pole", "movable_signage", "tree_trunk", "barricade", "fire_hydrant")
+    val mediumHighRiskLabels = setOf(
+        "bollard", "pole", "movable_signage", "tree_trunk", "barricade", "fire_hydrant", "traffic_cone"
+    )
     val mediumRiskLabels = setOf("person", "wheelchair", "stroller", "carrier", "dog")
     val lowerRiskLabels = setOf("bench", "potted_plant", "traffic_sign", "traffic_light")
     val immediateSpeechLabels = highestRiskLabels + setOf("motorcycle", "scooter")
@@ -41,7 +43,8 @@ object GuidanceRules {
 
     /** Fixed objects without a risk set of their own. "stop" is a bus stop. */
     val otherObstacleLabels = setOf(
-        "parking_meter", "stop", "table", "chair", "kiosk", "traffic_light_controller", "power_controller"
+        "parking_meter", "stop", "table", "chair", "kiosk", "traffic_light_controller", "power_controller",
+        "trash", "trash_bin"
     )
     val obstacleLabels = mediumHighRiskLabels + setOf("bench", "potted_plant") + otherObstacleLabels
     val mobilityLabels = highRiskLabels + setOf("wheelchair", "stroller", "carrier", "dog")
@@ -51,7 +54,8 @@ object GuidanceRules {
     // Small ground obstacles can be close while their boxes are still small.
     val groundObstacleDistanceLabels = setOf(
         "bollard", "pole", "tree_trunk", "movable_signage", "bench",
-        "potted_plant", "parking_meter", "table", "fire_hydrant"
+        "potted_plant", "parking_meter", "table", "fire_hydrant",
+        "traffic_cone", "trash", "trash_bin"
     )
 
     val defaultDistanceThresholds = DistanceThresholds(0.09, 0.86, 0.04, 0.68, 0.018, 0.52)
@@ -220,7 +224,7 @@ object GuidanceRules {
                 CENTER_APPROACHING -> context.approaching && isCenter
                 CRITICAL_FRONT -> risk == RiskLevel.CRITICAL && isCenter && isNear
                 SIDE_APPROACHING -> context.approaching && !isCenter
-                SIDE_PERSON -> context.objectGroup == ObjectGroup.PERSON && !isCenter
+                SIDE_PERSON -> !context.approaching && context.objectGroup == ObjectGroup.PERSON && !isCenter
                 FRONT_VEHICLE -> !context.approaching && context.objectGroup == ObjectGroup.VEHICLE && isCenter && risk != RiskLevel.CRITICAL
                 FRONT_HIGH_RISK -> !context.approaching && isCenter && risk >= RiskLevel.HIGH
                 HIGH_RISK -> !context.approaching && risk == RiskLevel.HIGH

@@ -33,9 +33,11 @@ class ApproachTracker(
     fun update(detections: List<Pair<String, BoundingBox>>, now: Double): List<ApproachAlert> {
         tracks.removeAll { now - it.lastSeen > maxTrackAge }
 
+        val matchedTrackIds = HashSet<Int>()
         val alerts = ArrayList<ApproachAlert>()
         detections.forEachIndexed { index, (label, bbox) ->
-            val track = matchOrCreateTrack(label, bbox, now)
+            val track = matchOrCreateTrack(label, bbox, now, matchedTrackIds)
+            matchedTrackIds.add(track.id)
             track.bbox = bbox
             track.lastSeen = now
             track.areaHistory.add(bbox.area)
@@ -53,11 +55,16 @@ class ApproachTracker(
         nextTrackId = 1
     }
 
-    private fun matchOrCreateTrack(label: String, bbox: BoundingBox, now: Double): Track {
+    private fun matchOrCreateTrack(
+        label: String,
+        bbox: BoundingBox,
+        now: Double,
+        matchedTrackIds: Set<Int>
+    ): Track {
         var bestTrack: Track? = null
         var bestIoU = 0.0
         for (track in tracks) {
-            if (track.label != label) continue
+            if (track.label != label || track.id in matchedTrackIds) continue
             val score = track.bbox.intersectionOverUnion(bbox)
             if (score > bestIoU) {
                 bestIoU = score

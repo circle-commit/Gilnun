@@ -4,6 +4,8 @@ enum HapticEvent {
     case readableTextConfirmed
     case ocrFailed
     case modeChanged
+    /// The camera stopped or cannot be used, so no guidance comes.
+    case cameraStopped
 }
 
 enum OCRHapticPulseState {
@@ -87,7 +89,7 @@ final class HapticFeedbackManager: NSObject {
                 self.emitStrongDoublePulse()
                 self.notificationGenerator.notificationOccurred(.success)
                 self.prepareGenerators()
-            case .ocrFailed:
+            case .ocrFailed, .cameraStopped:
                 self.notificationGenerator.notificationOccurred(.error)
             case .modeChanged:
                 self.modeChangeGenerator.impactOccurred(intensity: 1.0)

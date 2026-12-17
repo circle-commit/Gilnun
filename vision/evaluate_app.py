@@ -37,7 +37,7 @@ from vision.device import default_device
 
 DEFAULT_DATA = Path("datasets/yolo_sidewalk/data.yaml")
 # The model in the app; pass --weights to score a new one against it.
-DEFAULT_WEIGHTS = Path("runs/sidewalk/yolo11m_sidewalk/weights/best.pt")
+DEFAULT_WEIGHTS = Path("runs/sidewalk/yolo11m_31c/weights/best.pt")
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
 
 # Same settings as frontend/IOS_Swift/Gilnun/ObjectDetector.swift and SceneAnalyzer.swift.
@@ -145,6 +145,28 @@ def ignored_in_view(image_dir: Path, stem: str, width: int, height: int, rect: t
     return [box for boxes in labels_in_view(path, width, height, rect) for _, box in boxes]
 
 
+def resolve_split(root: Path, split_value: str) -> tuple[list[Path], Path]:
+    """Return `(image_paths, image_dir)` whether `split_value` is a folder or a `.txt` list."""
+
+    target = root / split_value
+    if target.is_file() and target.suffix.lower() == ".txt":
+        paths = []
+        for raw_line in target.read_text(encoding="utf-8").splitlines():
+            entry = raw_line.strip()
+            if not entry:
+                continue
+            candidate = Path(entry)
+            if not candidate.is_absolute():
+                candidate = (target.parent / candidate).resolve()
+            if candidate.suffix.lower() in IMAGE_SUFFIXES:
+                paths.append(candidate)
+        image_dir = paths[0].parent if paths else target.parent
+        return paths, image_dir
+    if not target.is_dir():
+        raise SystemExit(f"Split path not found: {target}")
+    return sorted(p for p in target.iterdir() if p.suffix.lower() in IMAGE_SUFFIXES), target
+
+
 def main() -> None:
     args = parse_args()
     config = yaml.safe_load(args.data.read_text(encoding="utf-8"))
@@ -152,10 +174,10 @@ def main() -> None:
     if args.split not in config:
         raise SystemExit(f"{args.data} has no {args.split} split")
     root = Path(config["path"]) if config.get("path") else args.data.parent
-    val_dir = root / config[args.split]
-    images = sorted(p for p in val_dir.iterdir() if p.suffix.lower() in IMAGE_SUFFIXES)[: args.limit]
+    images, val_dir = resolve_split(root, config[args.split])
+    images = images[: args.limit]
     if not images:
-        raise SystemExit(f"No images found under {val_dir}")
+        raise SystemExit(f"No images found for split {args.split!r} ({config[args.split]})")
 
     model = YOLO(str(args.weights))
     device = args.device or default_device()
@@ -171,6 +193,9 @@ def main() -> None:
 
     for index, image_path in enumerate(images, start=1):
         image = cv2.imread(str(image_path))
+        if image is None:
+            print(f"skipped unreadable {image_path}")
+            continue
         height, width = image.shape[:2]
         rect = view_rect(width, height, args.full_frame)
         left, top, view_width, view_height = rect

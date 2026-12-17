@@ -21,6 +21,8 @@ xcrun swiftc -swift-version 5 -default-isolation MainActor -O \
     "$APP_DIR/DepthMap.swift" \
     "$APP_DIR/CloseObstacle.swift" \
     "$APP_DIR/ApproachTracker.swift" \
+    "$APP_DIR/WalkingSpeedEstimator.swift" \
+    "$APP_DIR/CameraYawTracker.swift" \
     "$APP_DIR/GuidanceEngine.swift" \
     "$APP_DIR/SceneAnalyzer.swift" \
     "$APP_DIR/ObjectDetector.swift" \
@@ -29,12 +31,17 @@ xcrun swiftc -swift-version 5 -default-isolation MainActor -O \
     "$APP_DIR/OCRFrameAnalyzer.swift" \
     "$APP_DIR/TextStabilityTracker.swift" \
     "$APP_DIR/DuplicateTextSuppressor.swift" \
+    "$APP_DIR/SpeechQueue.swift" \
+    "$APP_DIR/FrameWatchdog.swift" \
     "$TESTS_DIR/GuidanceTests.swift" \
     "$TESTS_DIR/DetectorTests.swift" \
     "$TESTS_DIR/DepthTests.swift" \
     "$TESTS_DIR/ObstacleTests.swift" \
     "$TESTS_DIR/TextAimingTests.swift" \
     "$TESTS_DIR/BrailleTests.swift" \
+    "$TESTS_DIR/SpeechQueueTests.swift" \
+    "$TESTS_DIR/TrackingTests.swift" \
+    "$TESTS_DIR/EgoMotionTests.swift" \
     "$TESTS_DIR/main.swift" \
     -o "$WORK_DIR/GilnunTests"
 

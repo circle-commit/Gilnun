@@ -114,12 +114,20 @@ class SpeechManager(context: Context) : TextToSpeech.OnInitListener {
     fun stop() {
         main.post {
             pendingGuidance = null
+            currentUtteranceId = null
+            currentUrgency = null
+            finishHandlers.clear()
             tts.stop()
+            audioManager.abandonAudioFocusRequest(focusRequest)
         }
     }
 
     fun shutdown() {
         main.removeCallbacksAndMessages(null)
+        pendingGuidance = null
+        currentUtteranceId = null
+        currentUrgency = null
+        finishHandlers.clear()
         tts.stop()
         tts.shutdown()
         audioManager.abandonAudioFocusRequest(focusRequest)
@@ -133,24 +141,38 @@ class SpeechManager(context: Context) : TextToSpeech.OnInitListener {
             return
         }
 
+        // Drop finish callbacks of any utterance being flushed, so its async `onStop` does not
+        // restart search haptics while the new sentence is speaking.
+        finishHandlers.clear()
         val utteranceIds = sentences.map { "gilnun-${nextUtteranceNumber++}" }
-        val lastId = utteranceIds.last()
-        if (onFinish != null) finishHandlers[lastId] = onFinish
-        currentUtteranceId = lastId
-        currentUrgency = urgency
 
         val text = sentences.joinToString(" ") { it.text }
         useLanguage(if (text.any { it in '\uAC00'..'\uD7AF' }) Locale.KOREAN else Locale.US)
         audioManager.requestAudioFocus(focusRequest)
-        sentences.forEachIndexed { index, sentence ->
+
+        var lastQueuedId: String? = null
+        for (index in sentences.indices) {
+            val sentence = sentences[index]
             // The framework applies the pan to its own playback, whichever engine speaks.
             val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_PAN, sentence.pan) }
             val queueMode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
             if (tts.speak(sentence.text, queueMode, params, utteranceIds[index]) != TextToSpeech.SUCCESS) {
-                utteranceEnded(lastId, finished = false)
-                return
+                break
             }
+            lastQueuedId = utteranceIds[index]
         }
+
+        if (lastQueuedId == null) {
+            currentUtteranceId = null
+            currentUrgency = null
+            audioManager.abandonAudioFocusRequest(focusRequest)
+            onFinish?.invoke()
+            return
+        }
+
+        currentUtteranceId = lastQueuedId
+        currentUrgency = urgency
+        if (onFinish != null) finishHandlers[lastQueuedId] = onFinish
     }
 
     private fun utteranceEnded(utteranceId: String, finished: Boolean) {

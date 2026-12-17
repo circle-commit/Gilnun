@@ -173,11 +173,23 @@ nonisolated final class BrailleBlockTracker {
     static let framesToLose = 10
     static let sideChangeInterval: TimeInterval = 4
 
+    /// What an announcement recorded, so `rollback(_:)` can undo it if it is never heard.
+    nonisolated struct Commit {
+        fileprivate let position: HorizontalPosition
+        fileprivate let time: TimeInterval
+        fileprivate let previousAnnounced: HorizontalPosition?
+        fileprivate let previousAnnouncement: TimeInterval
+    }
+
     private var candidate: HorizontalPosition?
     private var candidateFrames = 0
     private var missedFrames = 0
     private var announced: HorizontalPosition?
     private var lastAnnouncement: TimeInterval = -.infinity
+    /// Recorded by the latest `update` that returned a sentence.
+    private(set) var lastCommit: Commit?
+    /// Times of announcements withdrawn after a later one had replaced them; never restored.
+    private var withdrawnTimes: [TimeInterval] = []
 
     func reset() {
         candidate = nil
@@ -185,6 +197,25 @@ nonisolated final class BrailleBlockTracker {
         missedFrames = 0
         announced = nil
         lastAnnouncement = -.infinity
+        lastCommit = nil
+        withdrawnTimes = []
+    }
+
+    /// The announcement was never heard: say it again the next time the blocks are confirmed.
+    /// Does nothing once a later announcement or a reset replaced it.
+    func rollback(_ commit: Commit) {
+        guard announced == commit.position, lastAnnouncement == commit.time else {
+            withdrawnTimes = Array((withdrawnTimes + [commit.time]).suffix(8))
+            return
+        }
+        if withdrawnTimes.contains(commit.previousAnnouncement) {
+            // The announcement before it was never heard either.
+            announced = nil
+            lastAnnouncement = -.infinity
+        } else {
+            announced = commit.previousAnnounced
+            lastAnnouncement = commit.previousAnnouncement
+        }
     }
 
     /// - Parameter canSpeak: false while more urgent guidance is being spoken; the
@@ -213,6 +244,7 @@ nonisolated final class BrailleBlockTracker {
         if announced != nil, now - lastAnnouncement < Self.sideChangeInterval {
             return nil
         }
+        lastCommit = Commit(position: position, time: now, previousAnnounced: announced, previousAnnouncement: lastAnnouncement)
         announced = position
         lastAnnouncement = now
         return Self.message(for: position)

@@ -36,12 +36,13 @@ from vision.evaluate_app import (
     ignored_in_view,
     iou,
     labels_in_view,
+    resolve_split,
     scoring_rules,
     view_rect,
 )
 
 
-DEFAULT_WEIGHTS = Path("runs/sidewalk/yolo11m_sidewalk/weights/best.pt")
+DEFAULT_WEIGHTS = Path("runs/sidewalk/yolo11m_31c/weights/best.pt")
 DEFAULT_DATA = Path("datasets/yolo_sidewalk/data.yaml")
 DEFAULT_OUT = Path("runs/error_analysis")
 MATCH_IOU = 0.5
@@ -50,10 +51,13 @@ MATCH_IOU = 0.5
 GUIDANCE_GROUPS = {
     "vehicle": ["car", "truck", "bus"],
     "two_wheeler": ["bicycle", "motorcycle", "scooter"],
-    "fixed_obstacle": ["pole", "bollard", "tree_trunk", "movable_signage", "barricade", "fire_hydrant"],
+    "fixed_obstacle": ["pole", "bollard", "tree_trunk", "movable_signage", "barricade", "fire_hydrant", "traffic_cone"],
     "person_mobility": ["person", "wheelchair", "stroller", "carrier", "dog"],
     "low_risk": ["bench", "potted_plant", "traffic_light", "traffic_sign"],
-    "other_obstacle": ["parking_meter", "stop", "table", "chair", "kiosk", "traffic_light_controller", "power_controller"],
+    "other_obstacle": [
+        "parking_meter", "stop", "table", "chair", "kiosk", "traffic_light_controller", "power_controller",
+        "trash", "trash_bin",
+    ],
 }
 GROUP_OF = {name: group for group, members in GUIDANCE_GROUPS.items() for name in members}
 
@@ -79,15 +83,19 @@ def build_cache(args: argparse.Namespace) -> dict:
     from ultralytics import YOLO
 
     config = yaml.safe_load(args.data.read_text(encoding="utf-8"))
+    if args.split not in config:
+        raise SystemExit(f"{args.data} has no {args.split} split")
     root = Path(config["path"]) if config.get("path") else args.data.parent
-    image_dir = root / config[args.split]
-    images = sorted(p for p in image_dir.iterdir() if p.suffix.lower() in IMAGE_SUFFIXES)
+    images, image_dir = resolve_split(root, config[args.split])
     model = YOLO(str(args.weights))
     device = args.device or default_device()
 
     entries = []
     for index, image_path in enumerate(images, start=1):
         image = cv2.imread(str(image_path))
+        if image is None:
+            print(f"skipped unreadable {image_path}")
+            continue
         height, width = image.shape[:2]
         rect = view_rect(width, height, full_frame=False)
         left, top, view_width, view_height = rect
@@ -265,6 +273,8 @@ def contact_sheet(items: list, image_dir: Path, path: Path, columns: int = 8, ti
     tiles = []
     for caption, image_name, box in items:
         image = cv2.imread(str(image_dir / image_name))
+        if image is None:
+            continue
         height, width = image.shape[:2]
         left, top, view_width, view_height = view_rect(width, height, full_frame=False)
         view = image[top : top + view_height, left : left + view_width]
@@ -273,6 +283,8 @@ def contact_sheet(items: list, image_dir: Path, path: Path, columns: int = 8, ti
         cx1, cy1 = int(max(0, x1 - pad_x)), int(max(0, y1 - pad_y))
         cx2, cy2 = int(min(view_width, x2 + pad_x)), int(min(view_height, y2 + pad_y))
         crop = view[cy1:cy2, cx1:cx2].copy()
+        if crop.size == 0 or max(crop.shape[:2]) == 0:
+            continue
         cv2.rectangle(crop, (int(x1 - cx1), int(y1 - cy1)), (int(x2 - cx1), int(y2 - cy1)), (0, 255, 255), 2)
         scale = tile / max(crop.shape[:2])
         crop = cv2.resize(crop, (max(1, int(crop.shape[1] * scale)), max(1, int(crop.shape[0] * scale))))

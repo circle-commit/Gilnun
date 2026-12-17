@@ -16,10 +16,8 @@ from vision.tracker_logic import ApproachTracker, Detection
 _DEFAULT_MODEL_PATH = (
     _REPO_ROOT
     / "runs"
-    / "detect"
-    / "runs"
     / "sidewalk"
-    / "yolov8n_sidewalk-3"
+    / "yolo11m_31c"
     / "weights"
     / "best.pt"
 )
@@ -28,6 +26,7 @@ _MODEL_LOCK = threading.Lock()
 _INFERENCE_LOCK = threading.Lock()
 _TRACKER_LOCK = threading.Lock()
 _MODEL: Any | None = None
+_DEBUG_LOGS = os.getenv("VISION_DEBUG_LOGS", "").strip().lower() in {"1", "true", "yes", "on"}
 _APPROACH_TRACKER = ApproachTracker(
     min_growth_ratio=1.28,
     center_band_only=False,
@@ -62,6 +61,9 @@ KOREAN_LABELS = {
     "dog": "강아지",
     "traffic_light_controller": "신호 제어함",
     "power_controller": "전기 분전함",
+    "traffic_cone": "라바콘",
+    "trash": "쓰레기",
+    "trash_bin": "쓰레기통",
 }
 
 
@@ -136,8 +138,9 @@ def _image_to_bgr(image: bytes | bytearray | memoryview | Any) -> Any:
         image_bgr = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
         if image_bgr is None:
             raise ValueError("Could not decode image bytes.")
-        height, width = image_bgr.shape[:2]
-        print(f"[BBoxDebug] backend decoded upload frame={width}x{height}", file=sys.stderr)
+        if _DEBUG_LOGS:
+            height, width = image_bgr.shape[:2]
+            print(f"[BBoxDebug] backend decoded upload frame={width}x{height}", file=sys.stderr)
         return image_bgr
 
     if isinstance(image, np.ndarray):
@@ -188,11 +191,12 @@ def _area_ratio_from_bbox(bbox_xyxy: list[float], frame_width: int, frame_height
 def _parse_yolo_result(result: Any, frame_width: int, frame_height: int) -> list[dict]:
     detections: list[dict] = []
     names = result.names
-    print(
-        f"[BBoxDebug] YOLO coordinate space frame={frame_width}x{frame_height} "
-        f"orig_shape={getattr(result, 'orig_shape', None)}",
-        file=sys.stderr,
-    )
+    if _DEBUG_LOGS:
+        print(
+            f"[BBoxDebug] YOLO coordinate space frame={frame_width}x{frame_height} "
+            f"orig_shape={getattr(result, 'orig_shape', None)}",
+            file=sys.stderr,
+        )
 
     if result.boxes is None:
         return detections
@@ -201,11 +205,12 @@ def _parse_yolo_result(result: Any, frame_width: int, frame_height: int) -> list
         class_id = int(box.cls[0].item())
         confidence = float(box.conf[0].item())
         bbox_xyxy = [float(value) for value in box.xyxy[0].tolist()]
-        print(
-            f"[BBoxDebug] YOLO raw label={names[class_id]} conf={confidence:.4f} "
-            f"bbox_xyxy={[round(value, 2) for value in bbox_xyxy]}",
-            file=sys.stderr,
-        )
+        if _DEBUG_LOGS:
+            print(
+                f"[BBoxDebug] YOLO raw label={names[class_id]} conf={confidence:.4f} "
+                f"bbox_xyxy={[round(value, 2) for value in bbox_xyxy]}",
+                file=sys.stderr,
+            )
 
         if _area_ratio_from_bbox(bbox_xyxy, frame_width, frame_height) < 0.01:
             continue
@@ -218,6 +223,7 @@ def _parse_yolo_result(result: Any, frame_width: int, frame_height: int) -> list
                 "position": _position_from_bbox(bbox_xyxy, frame_width),
                 "area_ratio": _area_ratio_from_bbox(bbox_xyxy, frame_width, frame_height),
                 "vertical_ratio": _vertical_ratio_from_bbox(bbox_xyxy, frame_height),
+                "frame_width": frame_width,
                 "approaching": False,
             }
         )
@@ -225,7 +231,13 @@ def _parse_yolo_result(result: Any, frame_width: int, frame_height: int) -> list
     return detections
 
 
-def _mark_approaching_objects(detections: list[dict], frame_width: int) -> list[dict]:
+def _mark_approaching_objects(
+    detections: list[dict],
+    frame_width: int,
+    frame_height: int | None = None,
+) -> list[dict]:
+    """Give every detection its track id, and mark the ones whose track is coming closer."""
+
     tracker_inputs = [
         Detection(
             label=str(detection["label"]),
@@ -236,16 +248,15 @@ def _mark_approaching_objects(detections: list[dict], frame_width: int) -> list[
     ]
 
     with _TRACKER_LOCK:
-        alerts = _APPROACH_TRACKER.update(tracker_inputs, frame_width=frame_width)
+        results = _APPROACH_TRACKER.update_tracks(tracker_inputs, frame_width=frame_width, frame_height=frame_height)
 
-    for alert in alerts:
-        for detection in detections:
-            if detection.get("label") != alert.label:
-                continue
-            if tuple(float(value) for value in detection.get("bbox_xyxy", ())) == alert.bbox_xyxy:
-                detection["approaching"] = True
-                detection["growth_ratio"] = alert.growth_ratio
-                break
+    for detection, result in zip(detections, results):
+        detection["track_id"] = result.track_id
+        if result.alert:
+            detection["approaching"] = True
+            detection["growth_ratio"] = result.alert.growth_ratio
+            if result.alert.crossing:
+                detection["crossing"] = True
 
     return detections
 
@@ -273,7 +284,7 @@ def detect_objects(image: bytes | bytearray | memoryview | Any) -> list[dict]:
         return []
 
     detections = _parse_yolo_result(results[0], int(frame_width), int(frame_height))
-    return _mark_approaching_objects(detections, int(frame_width))
+    return _mark_approaching_objects(detections, int(frame_width), int(frame_height))
 
 
 def warm_vision_model() -> None:

@@ -3,13 +3,16 @@ package com.kojingapla.glass
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import android.util.Size
 import android.util.TypedValue
@@ -18,6 +21,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -98,6 +102,8 @@ class MainActivity : ComponentActivity() {
     private var latestLiveRiskScore = 0
     private var isLiveAnalysisRunning = false
     private var isCameraDenied = false
+    private var cameraStarted = false
+    private var wasStopped = false
     private var liveBoxes: List<LiveGuidanceBox> = emptyList()
     private var liveImageW = 0f
     private var liveImageH = 0f
@@ -130,6 +136,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         speech = SpeechManager(this)
         haptics = HapticFeedbackManager(this)
         buildUi()
@@ -143,17 +150,51 @@ class MainActivity : ComponentActivity() {
         super.onRequestPermissionsResult(req, perms, results)
         if (req != CAMERA_REQUEST) return
         if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            isCameraDenied = false
             startCameraWhenReady()
         } else {
             isCameraDenied = true
             liveOcrStatus = LiveOcrStatus.UNAVAILABLE
-            latestGuide = "이 앱을 사용하려면 카메라 권한이 필요합니다."
+            latestGuide = CAMERA_DENIED_MESSAGE
             renderState()
+            speech.speak(CAMERA_DENIED_MESSAGE)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!wasStopped) return
+        wasStopped = false
+
+        if (hasCameraPermission()) {
+            if (isCameraDenied || !cameraStarted) {
+                isCameraDenied = false
+                startCameraWhenReady()
+            } else {
+                cameraExecutor.execute {
+                    sceneAnalyzer.reset()
+                    signalTracker.reset()
+                    stabilityTracker.reset()
+                    pendingDetail = null
+                    darkFrameCount = 0
+                }
+                if (currentMode == ProcessingMode.TEXT) {
+                    liveOcrStatus = LiveOcrStatus.SEARCHING
+                    haptics.updateOcrPulseState(OcrHapticPulseState.SEARCHING)
+                    renderState()
+                }
+            }
+        } else if (isCameraDenied) {
+            latestGuide = CAMERA_DENIED_MESSAGE
+            renderState()
+            speech.speak(CAMERA_DENIED_MESSAGE)
         }
     }
 
     override fun onStop() {
         super.onStop()
+        wasStopped = true
+        setTorch(false)
         haptics.stopRepeatingPulses()
         speech.stop()
     }
@@ -249,7 +290,10 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val icon = IconView(this, IconView.Type.CAMERA_VIEWFINDER).apply { setColor(C_PRIMARY) }
+        val icon = IconView(this, IconView.Type.CAMERA_VIEWFINDER).apply {
+            setColor(C_PRIMARY)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         row.addView(icon, LinearLayout.LayoutParams(dp(22), dp(22)))
         val title = TextView(this).apply {
             text = getString(R.string.app_name)
@@ -269,7 +313,10 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER_VERTICAL
             background = capsule(C_PILL, C_GLASS_STROKE, 23)
         }
-        statusDot = View(this).apply { background = circle(C_LIVE) }
+        statusDot = View(this).apply {
+            background = circle(C_LIVE)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         row.addView(statusDot, LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginStart = dp(14) })
 
         modeLabel = TextView(this).apply {
@@ -295,6 +342,9 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(22), dp(22), dp(22), dp(22))
             background = glass(C_GLASS, withAlpha(C_PRIMARY, 0.28f), 24)
             elevation = dp(12).toFloat()
+            setOnClickListener {
+                if (isCameraDenied) openAppSettings()
+            }
         }
 
         val tagRow = LinearLayout(this).apply {
@@ -384,9 +434,9 @@ class MainActivity : ComponentActivity() {
             elevation = dp(12).toFloat()
         }
 
-        val live = makeModeButton(IconView.Type.EYE, "실시간") { switchMode(ProcessingMode.LIVE) }
+        val live = makeModeButton(IconView.Type.EYE, "실시간", "실시간 보행 안내") { switchMode(ProcessingMode.LIVE) }
         btnLive = live.first; btnLiveIcon = live.second; btnLiveLabel = live.third
-        val ocr = makeModeButton(IconView.Type.TEXT_VIEWFINDER, "문자 읽기") { switchMode(ProcessingMode.TEXT) }
+        val ocr = makeModeButton(IconView.Type.TEXT_VIEWFINDER, "문자 읽기", "문자 읽기") { switchMode(ProcessingMode.TEXT) }
         btnOcr = ocr.first; btnOcrIcon = ocr.second; btnOcrLabel = ocr.third
 
         row.addView(btnLive, LinearLayout.LayoutParams(0, dp(58), 1f))
@@ -397,15 +447,19 @@ class MainActivity : ComponentActivity() {
     private fun makeModeButton(
         iconType: IconView.Type,
         label: String,
+        accessibilityLabel: String,
         onClick: () -> Unit
     ): Triple<LinearLayout, IconView, TextView> {
-        val icon = IconView(this, iconType)
+        val icon = IconView(this, iconType).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         val text = TextView(this).apply {
             this.text = label
             textSize = 18f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
             setPadding(dp(8), 0, 0, 0)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         val btn = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -413,7 +467,7 @@ class MainActivity : ComponentActivity() {
             background = rounded(C_PILL, 16)
             isClickable = true
             isFocusable = true
-            contentDescription = label
+            contentDescription = accessibilityLabel
             setOnClickListener { onClick() }
             addView(icon, LinearLayout.LayoutParams(dp(22), dp(22)))
             addView(text)
@@ -441,8 +495,9 @@ class MainActivity : ComponentActivity() {
         }
         modeSpinner.visibility = if (!isOcr && !isLiveAnalysisRunning && !isCameraDenied) View.VISIBLE else View.GONE
 
-        guidanceCard.visibility = if (isOcr || latestGuide.isEmpty()) View.GONE else View.VISIBLE
-        ocrCard.visibility = if (isOcr) View.VISIBLE else View.GONE
+        guidanceCard.visibility = if ((isOcr && !isCameraDenied) || latestGuide.isEmpty()) View.GONE else View.VISIBLE
+        guidanceCard.isClickable = isCameraDenied
+        ocrCard.visibility = if (isOcr && !isCameraDenied) View.VISIBLE else View.GONE
 
         boxOverlay.visibility = if (isOcr) View.GONE else View.VISIBLE
         if (isOcr) boxOverlay.clear() else boxOverlay.update(liveBoxes, liveImageW, liveImageH)
@@ -531,6 +586,15 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        if (isCameraDenied) {
+            liveOcrStatus = LiveOcrStatus.UNAVAILABLE
+            haptics.stopRepeatingPulses()
+            latestGuide = CAMERA_DENIED_MESSAGE
+            renderState()
+            speech.speak(CAMERA_DENIED_MESSAGE)
+            return
+        }
+
         // Always announce the new mode: users who can't see the screen need to hear which one is on.
         updateResponse(message, detectedText = null, shouldSpeak = true)
     }
@@ -553,6 +617,7 @@ class MainActivity : ComponentActivity() {
 
     // ── Camera ────────────────────────────────────────────────
     private fun startCameraWhenReady() {
+        cameraStarted = true
         previewView.post { startCamera() }
     }
 
@@ -823,8 +888,12 @@ class MainActivity : ComponentActivity() {
         if (darkFrameCount < 5 || isTorchOn || currentMode != ProcessingMode.TEXT) return
         if (camera?.cameraInfo?.hasFlashUnit() != true) return
 
-        runOnUiThread { if (currentMode == ProcessingMode.TEXT) setTorch(true) }
-        speech.speakGuidance("어두워서 불을 켰어요.", RiskLevel.LOW)
+        runOnUiThread {
+            if (currentMode == ProcessingMode.TEXT && !isCameraDenied) {
+                setTorch(true)
+                speech.speakGuidance("어두워서 불을 켰어요.", RiskLevel.LOW)
+            }
+        }
     }
 
     /** Reads the last text again, even though it was already spoken. */
@@ -857,31 +926,37 @@ class MainActivity : ComponentActivity() {
         }
         val shouldSpeak = if (detectedText.isEmpty()) notes.isNotEmpty() else duplicateSuppressor.shouldSpeak(detectedText)
 
-        if (shouldSpeak) {
-            haptics.stopRepeatingPulses()
-            haptics.play(HapticEvent.READABLE_TEXT_CONFIRMED)
-        }
-        updateResponse(voiceGuide, detectedText, shouldSpeak)
-
         runOnUiThread {
-            if (currentMode != ProcessingMode.TEXT) return@runOnUiThread
+            if (currentMode != ProcessingMode.TEXT || isCameraDenied) return@runOnUiThread
+            if (shouldSpeak) {
+                haptics.stopRepeatingPulses()
+                haptics.play(HapticEvent.READABLE_TEXT_CONFIRMED)
+            }
+            updateResponse(voiceGuide, detectedText, shouldSpeak, expectedMode = ProcessingMode.TEXT)
             liveOcrStatus = LiveOcrStatus.COOLING_DOWN
             if (!shouldSpeak) haptics.updateOcrPulseState(OcrHapticPulseState.SEARCHING)
             renderState()
         }
     }
 
-    private fun updateResponse(voiceGuide: String, detectedText: String?, shouldSpeak: Boolean) {
+    private fun updateResponse(
+        voiceGuide: String,
+        detectedText: String?,
+        shouldSpeak: Boolean,
+        expectedMode: ProcessingMode? = null
+    ) {
         runOnUiThread {
+            if (expectedMode != null && currentMode != expectedMode) return@runOnUiThread
             latestGuide = voiceGuide
             latestDetectedText = detectedText
             renderState()
-        }
-
-        if (!shouldSpeak) return
-        haptics.stopRepeatingPulses()
-        speech.speak(voiceGuide) {
-            if (currentMode == ProcessingMode.TEXT) haptics.updateOcrPulseState(OcrHapticPulseState.SEARCHING)
+            if (!shouldSpeak) return@runOnUiThread
+            haptics.stopRepeatingPulses()
+            speech.speak(voiceGuide) {
+                if (currentMode == ProcessingMode.TEXT && !isCameraDenied) {
+                    haptics.updateOcrPulseState(OcrHapticPulseState.SEARCHING)
+                }
+            }
         }
     }
 
@@ -903,6 +978,13 @@ class MainActivity : ComponentActivity() {
 
     private fun hasCameraPermission() =
         ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+    private fun openAppSettings() {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", packageName, null)
+        }
+        startActivity(intent)
+    }
 
     // ── Layout / drawable helpers ─────────────────────────────
     private fun dp(v: Int) = (v * density).toInt()
@@ -954,6 +1036,8 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val TAG = "Gilnun"
         private const val CAMERA_REQUEST = 10
+        private const val CAMERA_DENIED_MESSAGE =
+            "카메라 권한이 꺼져 있어서 보행 안내도 문자 읽기도 할 수 없어요. 카드를 눌러 설정에서 카메라 권한을 허용해 주세요."
         private const val PREFERENCES = "gilnun"
         private const val MODE_SWITCH_HINT_COUNT = "modeSwitchHintCount"
 

@@ -30,7 +30,22 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     @Published var brailleMask: BrailleMask = .empty
     /// True once live frames are actually being analyzed (false while the camera starts).
     @Published var isLiveAnalysisRunning = false
+    /// The camera cannot be used at all: access was denied, or is restricted on this device.
     @Published var isCameraDenied = false
+    /// Restricted (Screen Time or device management): Settings cannot switch it on.
+    @Published var isCameraRestricted = false
+    /// Why the camera stopped, shown and spoken until frames come back; nil while it works.
+    @Published var cameraStopMessage: String?
+
+    static let cameraDeniedMessage = "카메라 권한이 꺼져 있어서 보행 안내도 문자 읽기도 할 수 없어요. 설정 앱의 길눈에서 카메라를 켜 주세요."
+    static let cameraRestrictedMessage = "이 기기에서는 카메라 사용이 제한되어 있어서 보행 안내도 문자 읽기도 할 수 없어요."
+    private static let cameraStoppedMessage = "카메라가 멈춰서 지금은 안내할 수 없어요."
+    private static let cameraUnavailableMessage = "카메라를 열 수 없어서 안내할 수 없어요. 길눈을 닫았다가 다시 열어 주세요."
+    private static let modeSwitchHintKey = "modeSwitchHintCount"
+
+    var cameraAccessMessage: String {
+        isCameraRestricted ? Self.cameraRestrictedMessage : Self.cameraDeniedMessage
+    }
 
     /// Every detection is visualized (classic detector-style overlay). Set above 0 to
     /// hide low-risk objects again.
@@ -49,12 +64,46 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     /// Gravity tells which depth points are ground and which stand in the path.
     private let motionManager = CMMotionManager()
     private let videoQueue = DispatchQueue(label: "videoQueue")
+    /// Step counting from device motion (no permission prompt), so the approach tracker can take
+    /// the user's own walking out of the box growth. Fed and read on `videoQueue` only.
+    private let walkingSpeed = WalkingSpeedEstimator()
+    /// The camera's turn about the vertical, so the tracker can find the walking direction when
+    /// the phone is not held straight ahead. Fed and read on `videoQueue` only.
+    private let cameraYaw = CameraYawTracker()
+    private lazy var motionQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        queue.underlyingQueue = videoQueue
+        return queue
+    }()
+    /// The video format's horizontal field of view (sensor orientation) in degrees: the long
+    /// side of the 1920x1080 frame, which is the upright frame's height.
+    private var videoFieldOfView: Double?
+    /// The latest device-motion gravity, set on `videoQueue` by the motion handler.
+    private var latestGravity: (x: Double, y: Double, z: Double)?
+    /// Field-test trace, nil unless turned on with the `-GilnunDebugTrace YES` launch argument.
+    /// Set once in `setupSession`, before any frame or motion sample arrives.
+    private var traceRecorder: DebugTraceRecorder?
     private let frameAnalyzer = OCRFrameAnalyzer()
     private let stabilityTracker = TextStabilityTracker()
     private let duplicateSuppressor = DuplicateTextSuppressor()
+    private nonisolated final class Locked<Value>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: Value
+        init(_ value: Value) { storage = value }
+        var value: Value {
+            get { lock.withLock { storage } }
+            set { lock.withLock { storage = newValue } }
+        }
+    }
+
     private let speechManager = SpeechManager()
     private let hapticManager = HapticFeedbackManager()
-    private var currentMode: ProcessingMode = .liveAnalyzing
+    private let modeStorage = Locked<ProcessingMode>(.liveAnalyzing)
+    private nonisolated var currentMode: ProcessingMode {
+        get { modeStorage.value }
+        set { modeStorage.value = newValue }
+    }
     private var lastFullOCRRequestDate: Date = .distantPast
     private let fullOCRCooldown: TimeInterval = 3.0
     private var videoDevice: AVCaptureDevice?
@@ -86,10 +135,40 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     private var displayedRiskScore = 0
     private var displayedRiskTime: TimeInterval = 0
 
+    // Camera health, on the main thread. Silence must never stand for a clear path, so a
+    // camera that stops (or is not allowed) is said out loud.
+    private let sessionQueue = DispatchQueue(label: "sessionQueue")
+    private var isSessionConfigured = false
+    /// The system is asking for camera access; the mode is announced once it is granted.
+    private var isAwaitingCameraAccess = false
+    private var frameWatchdog = FrameWatchdog()
+    /// Written on the video queue for every frame.
+    private let frameClock = FrameClock()
+    private var lastWatchedFrameAt = -Double.infinity
+    private var watchdogTimer: Timer?
+    private var lastSessionRestartAt = -Double.infinity
+    private var isSessionRestartScheduled = false
+    private var observers: [NSObjectProtocol] = []
+
     override init() {
         super.init()
+        observeSessionAndApp()
         checkPermissions()
-        setupSession()
+    }
+
+    deinit {
+        watchdogTimer?.invalidate()
+        let center = NotificationCenter.default
+        for observer in observers {
+            center.removeObserver(observer)
+        }
+        motionManager.stopDeviceMotionUpdates()
+        let captureSession = session
+        sessionQueue.async {
+            if captureSession.isRunning {
+                captureSession.stopRunning()
+            }
+        }
     }
 
     /// A mode change the user asked for (button, double tap or Magic Tap): confirm it with a haptic.
@@ -101,17 +180,21 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     func setMode(_ mode: ProcessingMode) {
         currentMode = mode
         stabilityTracker.reset()
+        frameAnalyzer.reset { [weak self] in
+            self?.darkFrameCount = 0
+            self?.pendingDetail = nil
+        }
         // Text mode turns it back on if the page is still dark.
         setTorch(.off)
         speechManager.clearPendingGuidance()
         videoQueue.async {
             self.sceneAnalyzer.reset()
+            self.traceRecorder?.note("reset", "")
             self.brailleTracker.reset()
             self.lastLiveGuideTime = ProcessInfo.processInfo.systemUptime
             self.displayedRiskScore = 0
         }
 
-        let message: String
         switch mode {
         case .liveAnalyzing:
             isLiveAnalysisRunning = false
@@ -122,30 +205,53 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             liveBoxes = []
             brailleMask = .empty
             hapticManager.stopRepeatingPulses()
-            message = "실시간 보행 안내를 시작합니다." + modeSwitchHint(to: "문자 읽기")
         case .textDescription:
             latestDetectedText = nil
-            liveOCRStatus = .searching
+            liveOCRStatus = isCameraDenied || cameraStopMessage != nil ? .unavailable : .searching
             latestLiveDirection = "center"
             latestLiveRiskScore = 0
             liveBoxes = []
             brailleMask = .empty
-            hapticManager.updateOCRPulseState(.searching)
-            message = "문자 읽기 모드입니다. 카메라를 가까운 문자에 맞춰주세요."
-                + modeSwitchHint(to: "실시간 안내", repeatHint: "화면을 한 번 누르면 읽은 문자를 다시 읽습니다.")
+            startOCRPulses(.searching)
         }
 
-        // Always announce the new mode: users who can't see the screen need to hear which one is on.
-        updateResponse(voiceGuide: message, detectedText: nil, shouldSpeak: true)
+        if isCameraDenied {
+            // Nothing works without the camera: say why every time the user tries.
+            announceCameraProblem(cameraAccessMessage)
+            return
+        }
+        guard !isAwaitingCameraAccess else { return }
+        announceMode()
+    }
+
+    /// Always announce the mode: users who can't see the screen need to hear which one is on.
+    private func announceMode() {
+        let message: String
+        var hint = ""
+        if let cameraStopMessage {
+            let mode = currentMode == .liveAnalyzing ? "실시간 보행 안내" : "문자 읽기"
+            message = "\(mode) 모드예요. 하지만 \(cameraStopMessage)"
+        } else {
+            switch currentMode {
+            case .liveAnalyzing:
+                hint = modeSwitchHint(to: "문자 읽기")
+                message = "실시간 보행 안내를 시작합니다." + hint
+            case .textDescription:
+                hint = modeSwitchHint(to: "실시간 안내", repeatHint: "화면을 한 번 누르면 읽은 문자를 다시 읽습니다.")
+                message = "문자 읽기 모드입니다. 카메라를 가까운 문자에 맞춰주세요." + hint
+            }
+        }
+        // A hint cut off by an urgent warning does not count as one of the few times it is given.
+        updateResponse(voiceGuide: message, detectedText: nil, shouldSpeak: true, onHeard: hint.isEmpty ? nil : {
+            let defaults = UserDefaults.standard
+            defaults.set(defaults.integer(forKey: Self.modeSwitchHintKey) + 1, forKey: Self.modeSwitchHintKey)
+        })
     }
 
     /// Explains the switch gesture in the first few mode announcements, until it has likely been learned.
     private func modeSwitchHint(to target: String, repeatHint: String? = nil) -> String {
-        let key = "modeSwitchHintCount"
-        let count = UserDefaults.standard.integer(forKey: key)
-        guard count < 3 else { return "" }
+        guard UserDefaults.standard.integer(forKey: Self.modeSwitchHintKey) < 3 else { return "" }
 
-        UserDefaults.standard.set(count + 1, forKey: key)
         let gesture = UIAccessibility.isVoiceOverRunning ? "두 손가락으로 두 번 탭하면" : "화면을 두 번 누르면"
         // VoiceOver users repeat from the text card, which VoiceOver describes itself.
         let repeatPart = repeatHint.map { UIAccessibility.isVoiceOverRunning ? "" : " \($0)" } ?? ""
@@ -155,17 +261,56 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     private func checkPermissions() {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
-            return
+            setupSession()
         case .notDetermined:
+            isAwaitingCameraAccess = true
             AVCaptureDevice.requestAccess(for: .video) { granted in
-                guard !granted else { return }
-                DispatchQueue.main.async { self.isCameraDenied = true }
+                DispatchQueue.main.async {
+                    self.isAwaitingCameraAccess = false
+                    if granted {
+                        self.setupSession()
+                        self.announceMode()
+                    } else {
+                        self.cameraAccessDenied(restricted: false)
+                    }
+                }
             }
+        case .restricted:
+            // ContentView's first setMode says so.
+            isCameraDenied = true
+            isCameraRestricted = true
+            liveOCRStatus = .unavailable
         default:
             isCameraDenied = true
             liveOCRStatus = .unavailable
-            updateResponse(voiceGuide: "이 앱을 사용하려면 카메라 권한이 필요합니다.", detectedText: nil, shouldSpeak: false)
         }
+    }
+
+    private func cameraAccessDenied(restricted: Bool) {
+        isCameraDenied = true
+        isCameraRestricted = restricted
+        liveOCRStatus = .unavailable
+        hapticManager.play(.cameraStopped)
+        announceCameraProblem(cameraAccessMessage)
+    }
+
+    /// Says why no guidance comes, and stops the OCR search pulses that would suggest otherwise.
+    /// A status notice: it waits for a more urgent warning to finish instead of cutting it off.
+    private func announceCameraProblem(_ message: String) {
+        hapticManager.stopRepeatingPulses()
+        // A pulse update queued just before must not start them again.
+        DispatchQueue.main.async { self.hapticManager.stopRepeatingPulses() }
+        latestGuide = message
+        speechManager.speakNotice(message, priority: SpeechPriority(urgency: .medium))
+    }
+
+    /// OCR search pulses, unless the camera is unusable: they would suggest the app is looking.
+    private func startOCRPulses(_ state: OCRHapticPulseState) {
+        guard !isCameraDenied, cameraStopMessage == nil else {
+            hapticManager.stopRepeatingPulses()
+            return
+        }
+        hapticManager.updateOCRPulseState(state)
     }
 
     private func setupSession() {
@@ -173,7 +318,15 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         let lidarCamera = AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back)
         let lidarFormats = lidarCamera.flatMap(Self.depthFormats)
         let camera = lidarFormats != nil ? lidarCamera : AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
-        guard let device = camera, let input = try? AVCaptureDeviceInput(device: device) else { return }
+        guard let device = camera, let input = try? AVCaptureDeviceInput(device: device) else {
+            // No frames will ever come. The mode announcement says so, and the watchdog
+            // repeats it every 15 s, as for any stopped camera.
+            cameraStopMessage = Self.cameraUnavailableMessage
+            frameWatchdog.start(now: Self.uptime, stalled: true)
+            frameWatchdog.markStalled(now: Self.uptime)
+            startWatchdogTimer()
+            return
+        }
         videoDevice = device
 
         session.beginConfiguration()
@@ -194,18 +347,231 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             synchronizer.setDelegate(self, queue: videoQueue)
             outputSynchronizer = synchronizer
             depthFieldOfView = Double(lidarFormats.video.videoFieldOfView)
-            if motionManager.isDeviceMotionAvailable {
-                motionManager.deviceMotionUpdateInterval = 0.1
-                motionManager.startDeviceMotionUpdates()
-            }
         } else {
             output.setSampleBufferDelegate(self, queue: videoQueue)
         }
+        videoFieldOfView = Double(device.activeFormat.videoFieldOfView)
+        let dimensions = device.activeFormat.formatDescription.dimensions
+        traceRecorder = DebugTraceRecorder.startIfEnabled(header: [
+            "lidar": .bool(outputSynchronizer != nil),
+            "fov": .optionalDouble(videoFieldOfView),
+            "depthFov": .optionalDouble(depthFieldOfView),
+            "format": .array([.int(Int(dimensions.width)), .int(Int(dimensions.height))]),
+            "motionInterval": .double(0.1),
+            "liveInterval": .double(liveAnalysisInterval),
+            "stepLength": .double(WalkingSpeedEstimator.stepLength),
+            "cameraHeight": .double(EgoMotion(speed: 0, focalLength: 1, pitch: 0).cameraHeight),
+        ])
+        // Gravity for the depth obstacle check and the camera pitch; vertical acceleration for
+        // step counting. Device motion needs no permission, on every iPhone.
+        if motionManager.isDeviceMotionAvailable {
+            motionManager.deviceMotionUpdateInterval = 0.1
+            motionManager.startDeviceMotionUpdates(to: motionQueue) { [weak self] motion, _ in
+                guard let self, let motion else { return }
+                traceRecorder?.motion(motion)
+                latestGravity = (x: motion.gravity.x, y: motion.gravity.y, z: motion.gravity.z)
+                cameraYaw.add(
+                    time: motion.timestamp,
+                    rotationRate: (x: motion.rotationRate.x, y: motion.rotationRate.y, z: motion.rotationRate.z),
+                    gravity: (x: motion.gravity.x, y: motion.gravity.y, z: motion.gravity.z)
+                )
+                walkingSpeed.add(
+                    time: motion.timestamp,
+                    userAcceleration: (x: motion.userAcceleration.x, y: motion.userAcceleration.y, z: motion.userAcceleration.z),
+                    gravity: (x: motion.gravity.x, y: motion.gravity.y, z: motion.gravity.z)
+                )
+            }
+        }
         session.commitConfiguration()
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.session.startRunning()
+        sessionQueue.async { [session] in
+            session.startRunning()
         }
+        // Warm Core ML models on `videoQueue` while the camera hardware starts up, so the first
+        // live frame does not block motion/yaw integration for seconds.
+        videoQueue.async { [weak self] in
+            _ = self?.loadObjectDetectorIfNeeded()
+            _ = self?.loadBrailleSegmenterIfNeeded()
+        }
+        isSessionConfigured = true
+        frameWatchdog.start(now: Self.uptime)
+        startWatchdogTimer()
+    }
+
+    // MARK: - Camera health
+
+    private func observeSessionAndApp() {
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: .main) { [weak self] notification in
+                let reason = notification.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int
+                MainActor.assumeIsolated { self?.sessionWasInterrupted(reasonValue: reason) }
+            },
+            center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: .main) { [weak self] _ in
+                // A media services reset and other runtime errors leave the session stopped.
+                MainActor.assumeIsolated { self?.restartSessionIfStopped() }
+            },
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                // The camera stops in the background; that is expected, not a failure.
+                MainActor.assumeIsolated {
+                    self?.frameWatchdog.stop()
+                    self?.videoQueue.async { self?.traceRecorder?.flush() }
+                }
+            },
+            center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.returnedToForeground() }
+            },
+        ]
+    }
+
+    private func startWatchdogTimer() {
+        guard watchdogTimer == nil else { return }
+
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkFrames() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        watchdogTimer = timer
+    }
+
+    /// Twice a second: says so when camera frames stop, and when they come back.
+    private func checkFrames() {
+        let now = Self.uptime
+        let reading = frameClock.read(now: now)
+        if let frameAt = reading.lastFrameAt, frameAt > lastWatchedFrameAt {
+            lastWatchedFrameAt = frameAt
+            if frameWatchdog.frameArrived(at: frameAt) == .resumed {
+                cameraResumed()
+            }
+        }
+        // A model loading on the capture queue holds frames up without anything being wrong.
+        // Its end keeps the camera counted as working, but it is not a frame.
+        if reading.isBusy {
+            frameWatchdog.busy(now: now)
+        } else if let loadedAt = reading.busyEndedAt {
+            frameWatchdog.busy(now: loadedAt)
+        }
+        if frameWatchdog.check(now: now) == .stalled {
+            cameraStalled(message: cameraStopMessage ?? Self.cameraStoppedMessage)
+            restartSessionIfStopped()
+        }
+    }
+
+    private func sessionWasInterrupted(reasonValue: Int?) {
+        let reason = reasonValue.flatMap(AVCaptureSession.InterruptionReason.init(rawValue:))
+        // Leaving the app stops the camera too; there is nobody to tell then.
+        guard reason != .videoDeviceNotAvailableInBackground, frameWatchdog.isWatching else { return }
+
+        frameWatchdog.markStalled(now: Self.uptime)
+        cameraStalled(message: Self.stopMessage(for: reason))
+    }
+
+    private static func stopMessage(for reason: AVCaptureSession.InterruptionReason?) -> String {
+        switch reason {
+        case .videoDeviceNotAvailableWithMultipleForegroundApps:
+            return "화면을 나눠 쓰는 동안에는 카메라를 쓸 수 없어서 안내가 멈췄어요. 길눈을 전체 화면으로 열어 주세요."
+        case .videoDeviceNotAvailableDueToSystemPressure:
+            return "기기가 뜨거워져서 카메라가 멈췄어요. 지금은 안내할 수 없어요."
+        case .videoDeviceInUseByAnotherClient:
+            return "다른 앱이 카메라를 쓰고 있어서 안내가 멈췄어요."
+        default:
+            return cameraStoppedMessage
+        }
+    }
+
+    private func cameraStalled(message: String) {
+        cameraStopMessage = message
+        // The frozen preview keeps its last boxes and danger edge; they no longer mean anything.
+        isLiveAnalysisRunning = false
+        latestLiveRiskScore = 0
+        liveBoxes = []
+        brailleMask = .empty
+        if currentMode == .textDescription {
+            liveOCRStatus = .unavailable
+        }
+        // What was seen before the stop may have moved by the time frames return: the trackers
+        // start afresh now, so the first frames after the stop are not held up. Guidance still
+        // waiting to be spoken is kept: the obstacle it warns about is still there.
+        videoQueue.async {
+            self.sceneAnalyzer.reset()
+            self.traceRecorder?.note("reset", "")
+            self.brailleTracker.reset()
+        }
+        hapticManager.play(.cameraStopped)
+        announceCameraProblem(message)
+    }
+
+    /// - Parameter announce: false when the first frame back has guidance of its own to speak:
+    ///   that tells the user the camera works, and the notice would only be cut off by it.
+    private func cameraResumed(announce: Bool = true) {
+        guard cameraStopMessage != nil else { return }
+
+        cameraStopMessage = nil
+        // A stop notice still waiting (or still being spoken) no longer holds.
+        speechManager.withdrawNotices()
+        if currentMode == .textDescription {
+            liveOCRStatus = .searching
+        }
+        guard announce else { return }
+        let message = currentMode == .liveAnalyzing
+            ? "카메라가 다시 켜졌어요. 주변 안내를 이어 갈게요."
+            : "카메라가 다시 켜졌어요. 문자 읽기를 이어 갈게요."
+        latestGuide = message
+        // A notice: a warning from the first frames back cuts it off, and calmer guidance waits.
+        speechManager.speakNotice(message, priority: SpeechPriority(urgency: .medium)) { [weak self] in
+            guard let self, self.currentMode == .textDescription else { return }
+            self.startOCRPulses(.searching)
+        }
+    }
+
+    /// Starts the session again when a runtime error (such as a media services reset) left it
+    /// stopped. An interrupted session restarts by itself once the interruption ends. Tries at
+    /// most every 5 s; a try that comes too soon is kept for later instead of being lost.
+    private func restartSessionIfStopped() {
+        guard isSessionConfigured else { return }
+
+        let wait = lastSessionRestartAt + 5 - Self.uptime
+        guard wait <= 0 else {
+            guard !isSessionRestartScheduled else { return }
+            isSessionRestartScheduled = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                guard let self else { return }
+                self.isSessionRestartScheduled = false
+                self.restartSessionIfStopped()
+            }
+            return
+        }
+
+        lastSessionRestartAt = Self.uptime
+        sessionQueue.async { [session] in
+            if !session.isRunning && !session.isInterrupted {
+                session.startRunning()
+            }
+        }
+    }
+
+    private func returnedToForeground() {
+        if isCameraDenied {
+            // Still off (changing it in Settings restarts the app): say so again.
+            announceCameraProblem(cameraAccessMessage)
+            return
+        }
+        guard isSessionConfigured || cameraStopMessage != nil else { return }
+
+        // A stop the user was told about stays announced until frames actually come back.
+        frameWatchdog.start(now: Self.uptime, stalled: cameraStopMessage != nil)
+        speechManager.clearPendingGuidance()
+        // Cooldowns run on uptime, which stands still while the phone sleeps: start fresh.
+        videoQueue.async {
+            self.sceneAnalyzer.reset()
+            self.traceRecorder?.note("reset", "")
+            self.brailleTracker.reset()
+        }
+        restartSessionIfStopped()
+    }
+
+    private static var uptime: TimeInterval {
+        ProcessInfo.processInfo.systemUptime
     }
 
     /// The LiDAR camera's 1920x1080 video format and its depth format. 1920x1080 is what the
@@ -268,17 +634,35 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     }
 
     private func handleFrame(_ sampleBuffer: CMSampleBuffer, depthData: AVDepthData?) {
+        let capturedAt = Self.captureTime(of: sampleBuffer)
         switch currentMode {
         case .liveAnalyzing:
-            analyzeLiveFrame(sampleBuffer, depthData: depthData)
+            analyzeLiveFrame(sampleBuffer, depthData: depthData, capturedAt: capturedAt)
         case .textDescription:
+            frameClock.frameArrived(at: capturedAt)
             analyzeTextFrame(sampleBuffer)
         }
     }
 
+    /// When the frame was captured, on the uptime clock. Capture timestamps run on the host
+    /// clock, which uptime also reads; a frame delivered late is still dated by its capture.
+    private nonisolated static func captureTime(of sampleBuffer: CMSampleBuffer) -> TimeInterval {
+        let now = ProcessInfo.processInfo.systemUptime
+        let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        guard timestamp.isValid, timestamp.isNumeric else { return now }
+        let seconds = CMTimeGetSeconds(timestamp)
+        return abs(now - seconds) < 2 ? seconds : now
+    }
+
     // MARK: - Live guidance (on-device YOLO)
 
-    private func analyzeLiveFrame(_ sampleBuffer: CMSampleBuffer, depthData: AVDepthData?) {
+    private func analyzeLiveFrame(_ sampleBuffer: CMSampleBuffer, depthData: AVDepthData?, capturedAt: TimeInterval) {
+        var published = false
+        defer {
+            if !published {
+                frameClock.frameArrived(at: capturedAt)
+            }
+        }
         let now = ProcessInfo.processInfo.systemUptime
         guard now - lastLiveAnalysisTime >= liveAnalysisInterval else { return }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
@@ -298,7 +682,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         }
 
         let depth = depthData.flatMap { DepthMap(depthData: $0, horizontalFieldOfView: depthFieldOfView) }
-        let gravity = motionManager.deviceMotion.map { (x: $0.gravity.x, y: $0.gravity.y, z: $0.gravity.z) }
+        let gravity = latestGravity
         if let depth, !loggedFirstDepthFrame {
             loggedFirstDepthFrame = true
             let center = BoundingBox(x1: frameSize.width * 0.4, y1: frameSize.height * 0.4, x2: frameSize.width * 0.6, y2: frameSize.height * 0.6)
@@ -306,21 +690,37 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             let source = depthData?.cameraCalibrationData != nil ? "calibration" : "field of view"
             print("LiDAR first depth frame: \(depth.width)x\(depth.height), screen center \(centerDistance), intrinsics from \(source): \(String(describing: depth.intrinsics)), gravity \(String(describing: gravity))")
         }
-        var result = sceneAnalyzer.analyze(detections, frameSize: frameSize, now: now, depth: depth, gravity: gravity)
+        // Focal length in upright pixels from the video field of view (across the frame's long side).
+        let focalLength = videoFieldOfView.flatMap { fov -> Double? in
+            fov > 0 ? Double(frameSize.height) / 2 / tan(fov * .pi / 360) : nil
+        }
+        let speed = walkingSpeed.speed(at: now)
+        // At the moment the frame was taken: the phone keeps turning while it is analyzed.
+        let yaw = cameraYaw.yaw(at: capturedAt)
+        var result = sceneAnalyzer.analyze(
+            detections, frameSize: frameSize, now: now, depth: depth, gravity: gravity,
+            walkingSpeed: speed, focalLength: focalLength, cameraYaw: yaw
+        )
 
         // Supplementary: a failed frame just leaves the highlight empty.
         let brailleMask = (try? loadBrailleSegmenterIfNeeded()?.segment(in: frame)) ?? .empty
         // Urgent warnings go first; the braille sentence waits for a calmer frame.
         let canSpeakBraille = result.voiceGuide.isEmpty || result.voiceUrgency < .high
+        var brailleCommit: BrailleBlockTracker.Commit?
         if let message = brailleTracker.update(brailleMask, now: now, canSpeak: canSpeakBraille) {
-            result = LiveSceneResult(
-                voiceGuide: [result.voiceGuide, message].filter { !$0.isEmpty }.joined(separator: " "),
-                voiceUrgency: result.voiceUrgency,
-                detections: result.detections,
-                closeObstacle: result.closeObstacle
+            result.voiceGuide = [result.voiceGuide, message].filter { !$0.isEmpty }.joined(separator: " ")
+            brailleCommit = brailleTracker.lastCommit
+        }
+        if let traceRecorder {
+            traceRecorder.frame(
+                now: now, capturedAt: capturedAt, frameSize: frameSize, detections: detections,
+                distances: detections.map { depth?.distance(to: $0.bbox, uprightFrameSize: frameSize) },
+                hasDepth: depth != nil, gravity: gravity, walkingSpeed: speed, focalLength: focalLength, cameraYaw: yaw,
+                result: result, spoken: result.voiceGuide
             )
         }
-        publishLiveResult(result, brailleMask: brailleMask, frameSize: frameSize, now: now)
+        published = true
+        publishLiveResult(result, brailleMask: brailleMask, brailleCommit: brailleCommit, frameSize: frameSize, now: now, capturedAt: capturedAt)
     }
 
     private func loadBrailleSegmenterIfNeeded() -> BrailleBlockSegmenter? {
@@ -329,6 +729,8 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         }
         guard !brailleSegmenterFailed else { return nil }
 
+        frameClock.setBusy(true, at: ProcessInfo.processInfo.systemUptime)
+        defer { frameClock.setBusy(false, at: ProcessInfo.processInfo.systemUptime) }
         do {
             brailleSegmenter = try BrailleBlockSegmenter()
         } catch {
@@ -344,6 +746,9 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         }
         guard !objectDetectorFailed else { return nil }
 
+        // The first load can take seconds and holds up the frames; they are not missing.
+        frameClock.setBusy(true, at: ProcessInfo.processInfo.systemUptime)
+        defer { frameClock.setBusy(false, at: ProcessInfo.processInfo.systemUptime) }
         do {
             let detector = try ObjectDetector()
             objectDetector = detector
@@ -356,7 +761,14 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         }
     }
 
-    private func publishLiveResult(_ result: LiveSceneResult, brailleMask: BrailleMask, frameSize: CGSize, now: TimeInterval) {
+    private func publishLiveResult(
+        _ result: LiveSceneResult,
+        brailleMask: BrailleMask,
+        brailleCommit: BrailleBlockTracker.Commit?,
+        frameSize: CGSize,
+        now: TimeInterval,
+        capturedAt: TimeInterval
+    ) {
         let hasNewGuide = !result.voiceGuide.isEmpty
         if hasNewGuide {
             lastLiveGuideTime = now
@@ -375,8 +787,47 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         }
         let displayedRisk = displayedRiskScore
 
+        // Never heard: the trackers choose it again on a later frame if it still holds.
+        let token = result.speechToken
+        let spoken = result.voiceGuide
+        let forget = {
+            self.traceRecorder?.note("drop", spoken)
+            guard token != nil || brailleCommit != nil else { return }
+            self.videoQueue.async {
+                if let token {
+                    self.sceneAnalyzer.forget(token)
+                }
+                if let brailleCommit {
+                    self.brailleTracker.rollback(brailleCommit)
+                }
+            }
+        }
+
         DispatchQueue.main.async {
+            self.frameClock.frameArrived(at: capturedAt)
             guard self.currentMode == .liveAnalyzing else { return }
+
+            if let stopMessage = self.cameraStopMessage {
+                // One captured after the stop means the camera is back.
+                let event = self.frameWatchdog.frameArrived(at: capturedAt)
+                if event == .resumed {
+                    self.lastWatchedFrameAt = max(self.lastWatchedFrameAt, capturedAt)
+                }
+                guard event == .resumed || !self.frameWatchdog.isStalled else {
+                    // Captured before the stop: it says nothing about now. But an urgent warning
+                    // from just before an interruption still describes what is in front of the
+                    // user; it is said, and the stop notice again after it.
+                    let stoppedAt = self.frameWatchdog.stalledSince ?? -.infinity
+                    if hasNewGuide, result.voiceUrgency >= .high, stoppedAt - capturedAt < 0.5 {
+                        self.speechManager.speakGuidance(result.voiceGuide, priority: result.speechPriority, onDropped: forget)
+                        self.speechManager.speakNotice(stopMessage, priority: SpeechPriority(urgency: .medium))
+                    } else {
+                        forget()
+                    }
+                    return
+                }
+                self.cameraResumed(announce: !hasNewGuide)
+            }
 
             if !self.isLiveAnalysisRunning {
                 self.isLiveAnalysisRunning = true
@@ -393,10 +844,9 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             if self.brailleMask != brailleMask {
                 self.brailleMask = brailleMask
             }
-        }
 
-        if hasNewGuide && currentMode == .liveAnalyzing {
-            speechManager.speakGuidance(result.voiceGuide, urgency: result.voiceUrgency)
+            guard hasNewGuide else { return }
+            self.speechManager.speakGuidance(result.voiceGuide, priority: result.speechPriority, onDropped: forget)
         }
     }
 
@@ -454,7 +904,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             let decision = self.stabilityTracker.update(with: analysis)
             self.updateLiveOCRStatus(decision.status)
             if let hint = decision.hint {
-                self.speechManager.speakGuidance(hint.rawValue, urgency: .low)
+                self.speakTextModeHint(hint.rawValue)
             }
             self.lightUpIfDark(analysis)
 
@@ -483,7 +933,16 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
               let device = videoDevice, device.hasTorch, device.torchMode == .off else { return }
 
         setTorch(.on)
-        speechManager.speakGuidance("어두워서 불을 켰어요.", urgency: .low)
+        speakTextModeHint("어두워서 불을 켰어요.")
+    }
+
+    /// Low-urgency text-mode speech from an OCR callback; dropped once the camera has stopped,
+    /// since it describes a frame from before the stop.
+    private func speakTextModeHint(_ text: String) {
+        DispatchQueue.main.async {
+            guard self.currentMode == .textDescription, self.cameraStopMessage == nil, !self.isCameraDenied else { return }
+            self.speechManager.speakGuidance(text, urgency: .low)
+        }
     }
 
     private func setTorch(_ mode: AVCaptureDevice.TorchMode) {
@@ -497,10 +956,10 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     func repeatLastText() {
         guard currentMode == .textDescription else { return }
         hapticManager.stopRepeatingPulses()
-        speechManager.speak(latestDetectedText.flatMap { $0.isEmpty ? nil : $0 } ?? "아직 읽은 문자가 없습니다.") { [weak self] in
+        speechManager.speak(latestDetectedText.flatMap { $0.isEmpty ? nil : $0 } ?? "아직 읽은 문자가 없습니다.", onFinish: { [weak self] in
             guard let self, self.currentMode == .textDescription else { return }
-            self.hapticManager.updateOCRPulseState(.searching)
-        }
+            self.startOCRPulses(.searching)
+        })
     }
 
     private func speakDetail(_ read: DetailRead) {
@@ -521,43 +980,51 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         let voiceGuide = detectedText.isEmpty && notes.isEmpty
             ? "현재 화면에서 읽을 수 있는 문자를 찾지 못했습니다."
             : [detectedText, notes].filter { !$0.isEmpty }.joined(separator: " ")
-        let shouldSpeak = detectedText.isEmpty ? !notes.isEmpty : duplicateSuppressor.shouldSpeak(detectedText)
-
-        if shouldSpeak {
-            hapticManager.stopRepeatingPulses()
-            hapticManager.play(.readableTextConfirmed)
-        }
-
-        updateResponse(voiceGuide: voiceGuide, detectedText: detectedText, shouldSpeak: shouldSpeak)
 
         DispatchQueue.main.async {
-            guard self.currentMode == .textDescription else { return }
+            // A read that finished after the camera stopped describes a frame from before it,
+            // and must not talk over the notice that says so.
+            guard self.currentMode == .textDescription, self.cameraStopMessage == nil, !self.isCameraDenied else { return }
+
+            // Recorded as read only now that it will be spoken: a dropped read would otherwise
+            // count as a duplicate of itself and never be read aloud.
+            let shouldSpeak = detectedText.isEmpty ? !notes.isEmpty : self.duplicateSuppressor.shouldSpeak(detectedText)
+            if shouldSpeak {
+                self.hapticManager.stopRepeatingPulses()
+                self.hapticManager.play(.readableTextConfirmed)
+            }
+            self.updateResponse(voiceGuide: voiceGuide, detectedText: detectedText, shouldSpeak: shouldSpeak)
 
             self.liveOCRStatus = .coolingDown
             if !shouldSpeak {
-                self.hapticManager.updateOCRPulseState(.searching)
+                self.startOCRPulses(.searching)
             }
         }
     }
 
-    private func updateResponse(voiceGuide: String, detectedText: String?, shouldSpeak: Bool) {
-        DispatchQueue.main.async {
-            self.latestGuide = voiceGuide
-            self.latestDetectedText = detectedText
+    private func updateResponse(voiceGuide: String, detectedText: String?, shouldSpeak: Bool, onHeard: (() -> Void)? = nil) {
+        if Thread.isMainThread {
+            latestGuide = voiceGuide
+            latestDetectedText = detectedText
+        } else {
+            DispatchQueue.main.async {
+                self.latestGuide = voiceGuide
+                self.latestDetectedText = detectedText
+            }
         }
 
         guard shouldSpeak else { return }
         hapticManager.stopRepeatingPulses()
-        speechManager.speak(voiceGuide) { [weak self] in
+        speechManager.speak(voiceGuide, onFinish: { [weak self] in
             guard let self else { return }
             guard self.currentMode == .textDescription else { return }
-            self.hapticManager.updateOCRPulseState(.searching)
-        }
+            self.startOCRPulses(.searching)
+        }, onHeard: onHeard)
     }
 
     private func updateLiveOCRStatus(_ status: LiveOCRStatus) {
         DispatchQueue.main.async {
-            guard self.currentMode == .textDescription else { return }
+            guard self.currentMode == .textDescription, self.cameraStopMessage == nil, !self.isCameraDenied else { return }
 
             if self.liveOCRStatus != status {
                 self.liveOCRStatus = status
@@ -569,11 +1036,11 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
 
             switch status {
             case .searching, .coolingDown:
-                self.hapticManager.updateOCRPulseState(.searching)
+                self.startOCRPulses(.searching)
             case .detected:
-                self.hapticManager.updateOCRPulseState(.detected)
+                self.startOCRPulses(.detected)
             case .stabilizing:
-                self.hapticManager.updateOCRPulseState(.stabilizing)
+                self.startOCRPulses(.stabilizing)
             case .reading, .unavailable:
                 self.hapticManager.stopRepeatingPulses()
             }

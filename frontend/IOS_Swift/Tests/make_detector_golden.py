@@ -21,7 +21,7 @@ from ultralytics import YOLO
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-WEIGHTS = REPO_ROOT / "runs/sidewalk/yolo11m_sidewalk/weights/best.pt"
+WEIGHTS = REPO_ROOT / "runs/sidewalk/yolo11m_31c/weights/best.pt"
 IMAGES_DIR = REPO_ROOT / "test_images"
 OUTPUT = Path(__file__).resolve().parent / "detector_golden.json"
 

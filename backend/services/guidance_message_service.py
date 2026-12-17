@@ -2,14 +2,22 @@ from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from random import Random
 from typing import Any
 
 
 HIGHEST_RISK_LABELS = {"car", "truck", "bus"}
 HIGH_RISK_LABELS = {"motorcycle", "scooter", "bicycle"}
-MEDIUM_HIGH_RISK_LABELS = {"bollard", "pole", "movable_signage", "tree_trunk", "barricade", "fire_hydrant"}
+MEDIUM_HIGH_RISK_LABELS = {
+    "bollard",
+    "pole",
+    "movable_signage",
+    "tree_trunk",
+    "barricade",
+    "fire_hydrant",
+    "traffic_cone",
+}
 MEDIUM_RISK_LABELS = {"person", "wheelchair", "stroller", "carrier", "dog"}
 LOWER_RISK_LABELS = {"bench", "potted_plant", "traffic_sign", "traffic_light"}
 IMMEDIATE_SPEECH_LABELS = HIGHEST_RISK_LABELS | {"motorcycle", "scooter"}
@@ -24,6 +32,8 @@ OTHER_OBSTACLE_LABELS = {
     "kiosk",
     "traffic_light_controller",
     "power_controller",
+    "trash",
+    "trash_bin",
 }
 OBSTACLE_LABELS = MEDIUM_HIGH_RISK_LABELS | {"bench", "potted_plant"} | OTHER_OBSTACLE_LABELS
 GUIDANCE_LABELS = (
@@ -61,6 +71,14 @@ OBJECT_GROUPS = {
     "obstacle": OBSTACLE_LABELS | MEDIUM_HIGH_RISK_LABELS,
     "traffic": {"traffic_sign", "traffic_light"},
 }
+
+# An approach lasts until the approaching flag has been off this long; one after that is news.
+APPROACH_REARM_SECONDS = 2.0
+# Coming closer and stepping into the walking line are said once each time they happen, so they
+# wait only for the global gap, not for the object's own cooldown.
+ESCALATION_EVENTS = {"approaching", "entered_front_zone"}
+# Two boxes of one class overlapping this much (of the smaller box) are likely one object.
+SHARED_BOX_OVERLAP = 0.7
 
 EVENT_RANK = {
     "new_object": 0,
@@ -112,28 +130,49 @@ GROUND_OBSTACLE_DISTANCE_LABELS = {
     "parking_meter",
     "table",
     "fire_hydrant",
+    "traffic_cone",
+    "trash",
+    "trash_bin",
 }
 
 
 @dataclass
 class SituationState:
+    """What the tracker knows about one object: one track, or a class and coarse column when the
+    caller has no track ids.
+
+    The first group is what was last seen. The second is what the user was last told, which every
+    change is compared with, so a change that happens during a cooldown is still announced once
+    the cooldown is over instead of being lost with the frame it happened in.
+    """
+
     last_seen_at: float
-    last_spoken_at: float
-    risk_score: int
-    risk_level: str
-    position: str
-    area_ratio: float
-    approaching: bool
-    seen_count: int
+    seen_count: int = 0
+    # Start of the current approach, kept through a flickering flag; None when not approaching.
+    approach_since: float | None = None
+    last_approaching_at: float = 0.0
+    # The current approach was flagged from the side ("crossing") at least once: the object counts
+    # as in the walking line until the approach ends.
+    crossing_approach: bool = False
+    # When it last came into the center third; None while it is beside it.
+    front_since: float | None = None
+
+    last_spoken_at: float = 0.0
+    spoken_risk_score: int = 0
+    spoken_risk_level: str = "low"
+    spoken_area_ratio: float = 0.0
+    # When it was last announced while coming closer, and while in front of the user.
+    approach_spoken_at: float = 0.0
+    front_spoken_at: float = 0.0
 
 
 class GuidanceEventTracker:
     """Small in-memory tracker for event-based speech suppression.
 
-    YOLO runs frame-by-frame and does not expose stable object IDs here, so this
-    tracker uses a coarse situation key: object class and a bounding-box center
-    bucket. That is enough to suppress repeated narration without introducing a
-    heavy multi-object tracker.
+    Objects are told apart by the approach tracker's track ids (`track_id` on each detection);
+    without them, by class and a coarse bounding-box column. Cooldowns per object keep one object
+    from being narrated over and over; cooldowns per class and side keep a crowd or a row of parked
+    cars from being narrated one by one.
     """
 
     def __init__(
@@ -162,7 +201,8 @@ class GuidanceEventTracker:
 
         with self._lock:
             self._expire_old_states(now)
-            for detection in detections:
+            shared = _shares_box_with_same_label(detections)
+            for index, detection in enumerate(detections):
                 if not self._passes_speech_confidence(detection):
                     self._remember_seen(detection, now, speech_eligible=False)
                     continue
@@ -171,9 +211,13 @@ class GuidanceEventTracker:
                     self._remember_seen(detection, now)
                     continue
 
-                event = self._classify_event(detection, now)
+                previous = self._states.get(_object_key(detection))
                 self._remember_seen(detection, now)
+                if self._states[_object_key(detection)].crossing_approach and not detection.get("crossing"):
+                    detection = {**detection, "crossing": True}
+                event = self._classify_event(detection, previous)
                 if event:
+                    event["shares_box"] = index in shared
                     candidates.append(event)
 
             selected = []
@@ -194,40 +238,50 @@ class GuidanceEventTracker:
 
         return selected
 
-    def _classify_event(self, detection: dict[str, Any], now: float) -> dict[str, Any] | None:
+    def _classify_event(
+        self,
+        detection: dict[str, Any],
+        previous: SituationState | None,
+    ) -> dict[str, Any] | None:
+        """Compares the object with what the user was last told about it, not with the last
+        frame, so a change seen during a cooldown is still announced once the cooldown is over."""
+
         label = str(detection.get("label", ""))
         if label not in GUIDANCE_LABELS:
             return None
 
-        key = _object_key(detection)
-        state = self._states.get(key)
+        state = self._states[_object_key(detection)]
         risk_score = int(detection.get("risk_score", 0))
         risk_level = str(detection.get("risk_level", risk_level_from_score(risk_score)))
-        position = str(detection.get("position", "center"))
         area_ratio = float(detection.get("area_ratio", 0.0))
-        is_center_front = bool(detection.get("front_danger_zone")) or position == "center"
-        approaching = bool(detection.get("approaching"))
+        is_center_front = _is_center_front(detection)
 
-        if state is None:
+        if previous is None or previous.last_spoken_at <= 0:
+            # Never announced. Coming closer is said first: a plain "new object" sentence would
+            # hide the approach behind its own cooldown.
+            if state.approach_since is not None:
+                return _event("approaching", detection, priority=95)
             if risk_score >= 35 or is_center_front:
                 return _event("new_object", detection, priority=45)
             return None
 
-        if now - state.last_seen_at > self.stale_after_seconds:
-            return _event("new_object", detection, priority=45)
-
-        if state.last_spoken_at <= 0 and (risk_score >= 35 or is_center_front):
-            return _event("new_object", detection, priority=45)
-
-        if approaching and not state.approaching:
+        # Still said on a frame where the flag flickered off: the approach lasts until the flag
+        # has been off for APPROACH_REARM_SECONDS.
+        if state.approach_since is not None and state.approach_spoken_at < state.approach_since:
             return _event("approaching", detection, priority=95)
 
-        if is_center_front and state.position != "center":
+        # Beside the path, growth since the last sentence is no news: walking past a parked car
+        # makes its box grow without its being in the user's way, and a second sentence about it
+        # would hold back the warning about a car that is driving at the user.
+        if not _in_walking_line(detection):
+            return None
+
+        if is_center_front and state.front_since is not None and state.front_spoken_at < state.front_since:
             return _event("entered_front_zone", detection, priority=85)
 
-        score_delta = risk_score - state.risk_score
-        level_delta = RISK_LEVEL_RANK.get(risk_level, 0) - RISK_LEVEL_RANK.get(state.risk_level, 0)
-        area_delta = area_ratio - state.area_ratio
+        score_delta = risk_score - state.spoken_risk_score
+        level_delta = RISK_LEVEL_RANK.get(risk_level, 0) - RISK_LEVEL_RANK.get(state.spoken_risk_level, 0)
+        area_delta = area_ratio - state.spoken_area_ratio
 
         if score_delta >= 18 or (level_delta >= 1 and score_delta >= 8):
             return _event("risk_increased", detection, priority=80 + max(level_delta, 0) * 5)
@@ -246,22 +300,30 @@ class GuidanceEventTracker:
     ) -> None:
         key = _object_key(detection)
         previous = self._states.get(key)
-        previous_seen_count = previous.seen_count if previous else 0
-        self._states[key] = SituationState(
-            last_seen_at=now,
-            last_spoken_at=previous.last_spoken_at if previous else 0.0,
-            risk_score=int(detection.get("risk_score", 0)),
-            risk_level=str(
-                detection.get(
-                    "risk_level",
-                    risk_level_from_score(int(detection.get("risk_score", 0))),
-                )
-            ),
-            position=str(detection.get("position", "center")),
-            area_ratio=float(detection.get("area_ratio", 0.0)),
-            approaching=bool(detection.get("approaching")),
-            seen_count=previous_seen_count + 1 if speech_eligible else previous_seen_count,
-        )
+        state = replace(previous) if previous else SituationState(last_seen_at=now)
+        state.last_seen_at = now
+        if speech_eligible:
+            state.seen_count += 1
+
+        # One approach lasts through a flickering flag. It ends once the flag has been off for
+        # APPROACH_REARM_SECONDS; an approach after that is announced again.
+        if bool(detection.get("approaching")):
+            if state.approach_since is None or now - state.last_approaching_at >= APPROACH_REARM_SECONDS:
+                state.approach_since = now
+                state.crossing_approach = False
+            state.last_approaching_at = now
+            if bool(detection.get("crossing")):
+                state.crossing_approach = True
+        elif state.approach_since is not None and now - state.last_approaching_at >= APPROACH_REARM_SECONDS:
+            state.approach_since = None
+            state.crossing_approach = False
+
+        if not _is_center_front(detection):
+            state.front_since = None
+        elif state.front_since is None:
+            state.front_since = now
+
+        self._states[key] = state
 
     def _can_speak(self, event: dict[str, Any], now: float) -> bool:
         detection = event["detection"]
@@ -269,15 +331,37 @@ class GuidanceEventTracker:
         situation_key = _situation_key(detection, str(event["event"]))
         state = self._states.get(key)
 
-        if now - self._last_spoken_at < self.global_cooldown_seconds:
+        if now - self._last_spoken_at < self.global_cooldown_seconds and not self._outranks_own_sentence(event, state):
             return False
 
-        object_cooldown = (
-            2.5
-            if event["event"] in {"approaching", "entered_front_zone"}
-            else self.object_cooldown_seconds
-        )
-        if state and now - state.last_spoken_at < object_cooldown:
+        if (
+            event["event"] not in ESCALATION_EVENTS
+            and state
+            and now - state.last_spoken_at < self.object_cooldown_seconds
+        ):
+            return False
+
+        # Something that can move, coming at the user in the walking line, is said even right
+        # after another one like it. Only its first approach: later ones, and approaches beside
+        # the path (walking past parked cars makes them "approach"), wait like everything else.
+        if (
+            event["event"] == "approaching"
+            and not _is_fixed(str(detection.get("label", "")))
+            and _in_walking_line(detection)
+            and state
+            and (state.approach_spoken_at <= 0 or _is_crossing_escalation(detection, state))
+            and not event.get("shares_box")
+        ):
+            return True
+
+        # A newcomer beside the path waits while a sentence about another of its kind on the same
+        # side is recent, so a row of parked cars is not narrated car by car.
+        side_key = _side_key(detection)
+        if (
+            event["event"] == "new_object"
+            and side_key
+            and now - self._last_situation_at.get(side_key, 0.0) < self.situation_cooldown_seconds
+        ):
             return False
 
         if now - self._last_situation_at.get(situation_key, 0.0) < self.situation_cooldown_seconds:
@@ -289,6 +373,23 @@ class GuidanceEventTracker:
 
         return True
 
+    def _outranks_own_sentence(self, event: dict[str, Any], state: SituationState | None) -> bool:
+        """The sentence just chosen was about this object, and this one says it is now coming at the
+        user, or into the walking line, more urgently: it is said at once (the iOS speech queue
+        lets the more urgent sentence cut in) instead of after the global gap. A person walking
+        toward the user is first seen as "정면에 사람이 보여요" and is flagged approaching a
+        frame or two later; 1.5 s more would cost about 4 m."""
+
+        if event["event"] not in ESCALATION_EVENTS or state is None or state.last_spoken_at <= 0:
+            return False
+        if state.last_spoken_at != self._last_spoken_at:
+            return False
+        detection = event["detection"]
+        if not _in_walking_line(detection):
+            return False
+        risk_level = str(detection.get("risk_level", risk_level_from_score(int(detection.get("risk_score", 0)))))
+        return RISK_LEVEL_RANK.get(risk_level, 0) > RISK_LEVEL_RANK.get(state.spoken_risk_level, 0)
+
     def _mark_spoken(self, event: dict[str, Any], now: float) -> None:
         detection = event["detection"]
         key = _object_key(detection)
@@ -297,8 +398,19 @@ class GuidanceEventTracker:
 
         state = self._states.get(key)
         if state:
+            risk_score = int(detection.get("risk_score", 0))
             state.last_spoken_at = now
+            state.spoken_risk_score = risk_score
+            state.spoken_risk_level = str(detection.get("risk_level", risk_level_from_score(risk_score)))
+            state.spoken_area_ratio = float(detection.get("area_ratio", 0.0))
+            if event["event"] == "approaching" or bool(detection.get("approaching")):
+                state.approach_spoken_at = now
+            if _is_center_front(detection):
+                state.front_spoken_at = now
         self._last_situation_at[situation_key] = now
+        side_key = _side_key(detection)
+        if side_key:
+            self._last_situation_at[side_key] = now
         self._last_signature_at[signature] = now
         self._last_spoken_at = now
 
@@ -616,7 +728,12 @@ def _side_approaching(context: dict[str, Any]) -> bool:
 
 
 def _side_person(context: dict[str, Any]) -> bool:
-    return str(context["object_group"]) == "person" and str(context["position"]) != "center"
+    # Someone coming at the user from the side is said to be coming, not passing.
+    return (
+        not bool(context["approaching"])
+        and str(context["object_group"]) == "person"
+        and str(context["position"]) != "center"
+    )
 
 
 def _front_vehicle(context: dict[str, Any]) -> bool:
@@ -726,17 +843,26 @@ def _event(event_type: str, detection: dict[str, Any], priority: int) -> dict[st
     }
 
 
-def _event_sort_key(event: dict[str, Any]) -> tuple[int, int, float]:
+def _event_sort_key(event: dict[str, Any]) -> tuple[int, int, int, float]:
     detection = event["detection"]
     return (
         -int(event["priority"]),
+        # At the same priority, what is in the walking line goes first: a car parked beside the
+        # path scores as high as a scooter coming down it.
+        0 if _in_walking_line(detection) else 1,
         -int(detection.get("risk_score", 0)),
         -float(detection.get("confidence", 0.0)),
     )
 
 
 def _object_key(detection: dict[str, Any]) -> str:
+    """One object across frames: its track from the approach tracker, or, for callers without
+    track ids, its class and a coarse 192 px column."""
+
     label = str(detection.get("label", ""))
+    track_id = detection.get("track_id")
+    if track_id is not None:
+        return f"{label}#{int(track_id)}"
     bbox = detection.get("bbox_xyxy") or []
     if len(bbox) >= 4:
         center_x = (float(bbox[0]) + float(bbox[2])) / 2.0
@@ -744,6 +870,83 @@ def _object_key(detection: dict[str, Any]) -> str:
     else:
         center_bucket = 0
     return f"{label}:{center_bucket}"
+
+
+def _is_center_front(detection: dict[str, Any]) -> bool:
+    return bool(detection.get("front_danger_zone")) or str(detection.get("position", "center")) == "center"
+
+
+def _reaches_path(detection: dict[str, Any]) -> bool:
+    """The box spans the frame's middle, so the object reaches into the walking line even when its
+    center sits in a side third. Needs the detection's `frame_width`."""
+
+    frame_width = detection.get("frame_width")
+    bbox = detection.get("bbox_xyxy") or []
+    if not frame_width or len(bbox) < 4:
+        return False
+    middle = float(frame_width) / 2.0
+    return float(bbox[0]) <= middle <= float(bbox[2])
+
+
+def _in_walking_line(detection: dict[str, Any]) -> bool:
+    """In the center third, a box that spans the frame's middle, or on its way in from the side."""
+
+    return (
+        str(detection.get("position", "center")) == "center"
+        or _reaches_path(detection)
+        or bool(detection.get("crossing"))
+    )
+
+
+def _is_crossing_escalation(detection: dict[str, Any], state: SituationState) -> bool:
+    """A new approach of a mover coming in from the side, at a higher risk level than the approach
+    sentence chosen last about it (on iOS it may still wait in the speech queue): said like a first
+    approach."""
+
+    if not detection.get("crossing") or _is_fixed(str(detection.get("label", ""))) or state.approach_since is None:
+        return False
+    if not (state.approach_spoken_at > 0 and state.approach_spoken_at == state.last_spoken_at):
+        return False
+    risk_level = str(detection.get("risk_level", risk_level_from_score(int(detection.get("risk_score", 0)))))
+    return RISK_LEVEL_RANK.get(risk_level, 0) > RISK_LEVEL_RANK.get(state.spoken_risk_level, 0)
+
+
+def _side_key(detection: dict[str, Any]) -> str | None:
+    """Class and side of an object beside the path; None for one in the walking line."""
+
+    if _in_walking_line(detection):
+        return None
+    return f"side:{detection.get('label', '')}:{detection.get('position', '')}"
+
+
+def _is_fixed(label: str) -> bool:
+    """Things that stay put: the user walks toward them; they never come closer."""
+
+    return _object_group(label) in {"obstacle", "traffic"}
+
+
+def _shares_box_with_same_label(detections: list[dict[str, Any]]) -> set[int]:
+    """Indexes of boxes that mostly overlap another box of the same class in the frame. The
+    detector sometimes returns a person twice (whole body and upper body); both are tracked, but
+    they must not both count as a first sighting of someone coming closer."""
+
+    boxes = []
+    for detection in detections:
+        bbox = detection.get("bbox_xyxy") or []
+        boxes.append([float(value) for value in bbox[:4]] if len(bbox) >= 4 else None)
+
+    shared: set[int] = set()
+    for first in range(len(detections)):
+        for second in range(first + 1, len(detections)):
+            a, b = boxes[first], boxes[second]
+            if a is None or b is None or detections[first].get("label") != detections[second].get("label"):
+                continue
+            intersection = max(0.0, min(a[2], b[2]) - max(a[0], b[0])) * max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+            smaller = min(max(0.0, a[2] - a[0]) * max(0.0, a[3] - a[1]), max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1]))
+            if smaller > 0 and intersection >= SHARED_BOX_OVERLAP * smaller:
+                shared.add(first)
+                shared.add(second)
+    return shared
 
 
 def _situation_key(detection: dict[str, Any], event_type: str) -> str:

@@ -11,6 +11,7 @@ from ocr_runtime import configure_ocr_environment
 
 
 _OCR_MODEL_LOCK = threading.Lock()
+_OCR_INFERENCE_LOCK = threading.Lock()
 
 
 class OCRUnavailableError(RuntimeError):
@@ -124,7 +125,10 @@ def _extract_text(image_bytes: bytes) -> str:
     if not image_bytes:
         return ""
 
-    min_confidence = float(os.getenv("OCR_MIN_CONFIDENCE", "0.50"))
+    try:
+        min_confidence = float(os.getenv("OCR_MIN_CONFIDENCE", "0.50"))
+    except ValueError:
+        min_confidence = 0.50
     ocr_model = _load_ocr_model()
     temp_path = ""
 
@@ -133,10 +137,11 @@ def _extract_text(image_bytes: bytes) -> str:
             image_file.write(image_bytes)
             temp_path = image_file.name
 
-        if hasattr(ocr_model, "predict"):
-            raw_results = ocr_model.predict(temp_path)
-        else:
-            raw_results = ocr_model.ocr(temp_path, cls=True)
+        with _OCR_INFERENCE_LOCK:
+            if hasattr(ocr_model, "predict"):
+                raw_results = ocr_model.predict(temp_path)
+            else:
+                raw_results = ocr_model.ocr(temp_path, cls=True)
 
         lines = _collect_result_lines(raw_results, min_confidence)
         return " ".join(text for text, _confidence in lines)
@@ -177,6 +182,17 @@ def analyze_text_scene(image_bytes: bytes) -> dict:
             "voice_guide": (
                 "문자 읽기 모드입니다. "
                 "서버에서 OCR 모델을 사용할 수 없습니다."
+            ),
+            "detail": str(exc),
+        }
+    except Exception as exc:
+        return {
+            "status": "error",
+            "mode": "text",
+            "detected_text": "",
+            "voice_guide": (
+                "문자 읽기 모드입니다. "
+                "이미지를 처리할 수 없습니다."
             ),
             "detail": str(exc),
         }

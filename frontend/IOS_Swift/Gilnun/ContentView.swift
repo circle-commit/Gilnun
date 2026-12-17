@@ -4,6 +4,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 // MARK: - Enums
 private enum AppMode: String, CaseIterable {
@@ -112,12 +113,18 @@ struct ContentView: View {
 
                 Spacer(minLength: 0)
 
-                if mode == .live, !cam.latestGuide.isEmpty {
+                if cam.isCameraDenied {
+                    CameraAccessCard(message: cam.cameraAccessMessage, canOpenSettings: !cam.isCameraRestricted)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else if let stopMessage = cam.cameraStopMessage {
+                    GuidanceCard(message: stopMessage, severity: .warning)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else if mode == .live, !cam.latestGuide.isEmpty {
                     GuidanceCard(message: cam.latestGuide, severity: severity)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
-                if mode == .ocr, let text = cam.latestDetectedText, !text.isEmpty {
+                if mode == .ocr, !cam.isCameraDenied, let text = cam.latestDetectedText, !text.isEmpty {
                     OcrCard(text: text, onRepeat: cam.repeatLastText)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
@@ -160,7 +167,8 @@ struct ContentView: View {
     }
 
     private var statusText: String {
-        if cam.isCameraDenied { return "카메라 권한이 필요해요" }
+        if cam.isCameraDenied { return cam.isCameraRestricted ? "카메라를 쓸 수 없어요" : "카메라 권한이 필요해요" }
+        if cam.cameraStopMessage != nil { return "카메라가 멈췄어요" }
         switch mode {
         case .live: return cam.isLiveAnalysisRunning ? "주변을 살피는 중" : "카메라 준비 중"
         case .ocr:  return cam.liveOCRStatus.rawValue
@@ -168,7 +176,7 @@ struct ContentView: View {
     }
 
     private var statusColor: Color {
-        if cam.isCameraDenied { return .red }
+        if cam.isCameraDenied || cam.cameraStopMessage != nil { return .red }
         switch mode {
         case .live: return cam.isLiveAnalysisRunning ? .green : .gray
         case .ocr:  return .cyan
@@ -262,6 +270,54 @@ private struct CardBackground: ViewModifier {
         content
             .background(severity.cardFill.opacity(0.9), in: shape)
             .glassSurface(in: shape)
+    }
+}
+
+// MARK: - Camera Access Card
+/// Shown while the camera cannot be used: what is wrong, and a direct way to fix it when
+/// Settings can (access denied, not restricted by Screen Time or device management).
+private struct CameraAccessCard: View {
+    let message: String
+    let canOpenSettings: Bool
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        let parts = GuidanceCard.split(message)
+
+        VStack(alignment: .leading, spacing: 12) {
+            Label(canOpenSettings ? "카메라 권한이 필요해요" : "카메라를 쓸 수 없어요", systemImage: "camera.fill")
+                .font(.headline)
+                .foregroundStyle(Severity.danger.ink)
+
+            Text(parts.headline)
+                .font(.title.bold())
+                .foregroundStyle(Severity.danger.ink)
+
+            if let detail = parts.detail {
+                Text(detail)
+                    .font(.title3)
+                    .foregroundStyle(Severity.danger.ink)
+            }
+
+            if canOpenSettings {
+                Button {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        openURL(url)
+                    }
+                } label: {
+                    Text("설정 열기")
+                        .font(.title3.bold())
+                        .foregroundStyle(Color.black)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(Color.white, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("설정 앱에서 길눈의 카메라 권한을 켤 수 있어요.")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(20)
+        .modifier(CardBackground(severity: .danger))
     }
 }
 
