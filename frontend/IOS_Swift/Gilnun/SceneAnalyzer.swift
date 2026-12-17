@@ -70,6 +70,9 @@ nonisolated final class SceneAnalyzer {
         "dog": "강아지",
         "traffic_light_controller": "신호 제어함",
         "power_controller": "전기 분전함",
+        "traffic_cone": "라바콘",
+        "trash": "쓰레기",
+        "trash_bin": "쓰레기통",
     ]
 
     /// What the trackers recorded for one spoken sentence.

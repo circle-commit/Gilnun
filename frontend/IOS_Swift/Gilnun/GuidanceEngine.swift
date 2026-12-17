@@ -25,7 +25,7 @@ nonisolated enum GuidanceRules {
     static let highestRiskLabels: Set<String> = ["car", "truck", "bus"]
     static let highRiskLabels: Set<String> = ["motorcycle", "scooter", "bicycle"]
     static let mediumHighRiskLabels: Set<String> = [
-        "bollard", "pole", "movable_signage", "tree_trunk", "barricade", "fire_hydrant",
+        "bollard", "pole", "movable_signage", "tree_trunk", "barricade", "fire_hydrant", "traffic_cone",
     ]
     static let mediumRiskLabels: Set<String> = ["person", "wheelchair", "stroller", "carrier", "dog"]
     static let lowerRiskLabels: Set<String> = ["bench", "potted_plant", "traffic_sign", "traffic_light"]
@@ -35,6 +35,7 @@ nonisolated enum GuidanceRules {
     /// Fixed objects without a risk set of their own. "stop" is a bus stop.
     static let otherObstacleLabels: Set<String> = [
         "parking_meter", "stop", "table", "chair", "kiosk", "traffic_light_controller", "power_controller",
+        "trash", "trash_bin",
     ]
     static let obstacleLabels = mediumHighRiskLabels.union(["bench", "potted_plant"]).union(otherObstacleLabels)
     static let mobilityLabels = highRiskLabels.union(["wheelchair", "stroller", "carrier", "dog"])
@@ -49,6 +50,7 @@ nonisolated enum GuidanceRules {
     static let groundObstacleDistanceLabels: Set<String> = [
         "bollard", "pole", "tree_trunk", "movable_signage", "bench",
         "potted_plant", "parking_meter", "table", "fire_hydrant",
+        "traffic_cone", "trash", "trash_bin",
     ]
 
     static let defaultDistanceThresholds = DistanceThresholds(

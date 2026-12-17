@@ -1,0 +1,918 @@
+"""Build a compact 31-class fine-tuning dataset inside Google Colab directly from AI Hub.
+
+Designed for fast Colab A100/L4 fine-tuning without running out of `/content` disk space:
+1. Streams selected bounding-box archives of AI Hub dataset 189 (인도보행 영상) one zip at a
+   time: converts frames with rare/weak classes (plus a replay share of common frames and
+   held-out test folders) to 640px/1280px JPEGs, then deletes the raw unpacked images
+   immediately before fetching the next archive.
+2. Downloads the small JSON label archives of AI Hub dataset 159 (1인칭 시점 보행영상,
+   Average_stature/out), maps the 3 new sidewalk hazard classes (`traffic_cone`, `trash`,
+   `trash_bin`) plus matching sidewalk classes, and streams the image archives one at a time.
+3. Runs the existing 28-class `YOLO11m` (`best.pt`) over the dataset-159 train/val frames to
+   fill in unlabeled sidewalk objects (`traffic_light`, `traffic_sign`, `wheelchair`, `dog`,
+   `pole`, etc.) and refine generic `car` boxes into `truck` or `bus`, preventing forgetting.
+4. Writes LVIS repeat-factor balanced `train_balanced.txt`, `val_subset.txt`,
+   `data_finetune.yaml` (31 classes), and `data_fp_test.yaml` (first-person validation set),
+   and optionally caches the ready dataset as a single `.tar` on Google Drive.
+
+Usage inside Colab:
+    # 1) Inspect dataset-159 category names in ~30s before downloading images:
+    python scripts/prepare_colab_finetune.py --inspect-only
+
+    # 2) Build dataset (or unpack from --cache-tar on Google Drive if already built):
+    python scripts/prepare_colab_finetune.py \
+        --cache-tar /content/drive/MyDrive/gilnun_sidewalk/finetune_31c.tar
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+import getpass
+import json
+import math
+import os
+from pathlib import Path
+import random
+import shutil
+import sys
+import tarfile
+from types import SimpleNamespace
+
+import cv2
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+if str(REPO_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+import convert_cvat_to_yolo as cvat_yolo  # noqa: E402
+import convert_first_person as fp_yolo  # noqa: E402
+import download_aihub as aihub  # noqa: E402
+
+
+BASE_CLASSES: list[str] = list(cvat_yolo.CLASSES)  # 0..27
+NEW_CLASSES: list[str] = [
+    "traffic_cone",  # 28: 라바콘
+    "trash",         # 29: 노상 쓰레기 / 적치물
+    "trash_bin",     # 30: 바퀴 달린 쓰레기 수거함 / 쓰레기통
+]
+ALL_CLASSES: list[str] = BASE_CLASSES + NEW_CLASSES
+CLASS_TO_ID: dict[str, int] = {name: idx for idx, name in enumerate(ALL_CLASSES)}
+
+# Classes whose frames are always kept (100%) from sidewalk shards to sharpen weak/rare recall.
+PRIORITY_CLASSES: set[str] = {
+    "scooter",
+    "wheelchair",
+    "stroller",
+    "traffic_light",
+    "bollard",
+    "bench",
+    "movable_signage",
+    "potted_plant",
+    "parking_meter",
+    "stop",
+    "table",
+    "barricade",
+    "chair",
+    "fire_hydrant",
+    "kiosk",
+    "carrier",
+    "dog",
+    "traffic_light_controller",
+    "power_controller",
+    *NEW_CLASSES,
+}
+
+# Normalized (lowercase, punctuation stripped) aliases for dataset-159 category names.
+NEW_CLASS_ALIASES: dict[str, str] = {
+    # traffic_cone (라바콘)
+    "lavacone": "traffic_cone",
+    "lavacon": "traffic_cone",
+    "rubbercone": "traffic_cone",
+    "trafficcone": "traffic_cone",
+    "safetycone": "traffic_cone",
+    "colorcone": "traffic_cone",
+    "pecone": "traffic_cone",
+    "cone": "traffic_cone",
+    # trash (길에 놓인 쓰레기)
+    "garbage": "trash",
+    "trash": "trash",
+    "litter": "trash",
+    "waste": "trash",
+    "garbagebag": "trash",
+    "trashbag": "trash",
+    "wastebag": "trash",
+    "burlapbag": "trash",
+    "plasticbag": "trash",
+    # trash_bin (바퀴 달린 쓰레기 수거함 / 쓰레기통)
+    "wheeliebin": "trash_bin",
+    "wheeledbin": "trash_bin",
+    "trashbin": "trash_bin",
+    "trashcan": "trash_bin",
+    "garbagebin": "trash_bin",
+    "garbagecan": "trash_bin",
+    "wastebin": "trash_bin",
+    "wastebasket": "trash_bin",
+    "wastecontainer": "trash_bin",
+    "garbagecontainer": "trash_bin",
+    "recyclingbin": "trash_bin",
+    "recyclebin": "trash_bin",
+    "foodwastebin": "trash_bin",
+    "collectionbin": "trash_bin",
+    "collectionbox": "trash_bin",
+    "dustbin": "trash_bin",
+    "dumpster": "trash_bin",
+}
+
+WEAK_PSEUDO_CLASSES: set[str] = {
+    "parking_meter",
+    "traffic_light_controller",
+    "power_controller",
+    "carrier",
+    "table",
+    "chair",
+    "bench",
+    "barricade",
+    "scooter",
+    "potted_plant",
+}
+
+DEFAULT_OUTPUT = Path("datasets/colab_finetune")
+DEFAULT_WORK = Path("datasets/aihub_colab_work")
+DEFAULT_TEACHER = Path("runs/sidewalk/yolo11m_sidewalk/weights/best.pt")
+
+
+def normalize_key(name: str) -> str:
+    return "".join(ch for ch in name.lower().strip() if ch.isalnum())
+
+
+def build_fp_category_map(extra_mappings: list[str], include_new_classes: bool = True) -> dict[str, str]:
+    """Return a lookup dict mapping normalized dataset-159 category names to target classes."""
+
+    mapping = {normalize_key(k): v for k, v in fp_yolo.CATEGORY_MAP.items()}
+    if include_new_classes:
+        mapping.update(NEW_CLASS_ALIASES)
+    for item in extra_mappings:
+        if "=" not in item:
+            raise SystemExit(f"Invalid --extra-map {item!r}; expected RAW_NAME=TARGET_CLASS")
+        raw, target = (part.strip() for part in item.split("=", 1))
+        if target not in CLASS_TO_ID:
+            raise SystemExit(f"Unknown target class {target!r} in --extra-map. Valid: {', '.join(ALL_CLASSES)}")
+        mapping[normalize_key(raw)] = target
+    return mapping
+
+
+def resolve_fp_category(raw_name: str, norm_map: dict[str, str]) -> str | None:
+    return norm_map.get(normalize_key(raw_name))
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Stream and prepare 31-class fine-tuning data in Colab.")
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT, help="Output YOLO dataset directory.")
+    parser.add_argument("--work", type=Path, default=DEFAULT_WORK, help="Temporary download work directory.")
+    parser.add_argument("--teacher", type=Path, default=DEFAULT_TEACHER, help="Existing 28-class YOLO11m best.pt.")
+    parser.add_argument(
+        "--cache-tar",
+        type=Path,
+        default=None,
+        help="Optional .tar path on Google Drive. Unpacks if it exists; writes it after building if not.",
+    )
+    parser.add_argument(
+        "--sidewalk-shards",
+        type=int,
+        default=6,
+        help="How many of the 30 인도보행 바운딩박스 archives to stream for 28-class replay (0..30).",
+    )
+    parser.add_argument(
+        "--sidewalk-common-ratio",
+        type=float,
+        default=0.35,
+        help="Share of common-only sidewalk frames kept (frames with priority/weak classes are 100%% kept).",
+    )
+    parser.add_argument(
+        "--fp-common-ratio",
+        type=float,
+        default=0.12,
+        help="Share of common-only dataset-159 training frames kept (new/priority class frames are 100%% kept).",
+    )
+    parser.add_argument(
+        "--fp-max-train-shards",
+        type=int,
+        default=0,
+        help="Cap dataset-159 Training image archives (0 = all matching Average_stature/out archives).",
+    )
+    parser.add_argument(
+        "--fp-max-val-shards",
+        type=int,
+        default=0,
+        help="Cap dataset-159 Validation image archives (0 = all matching Average_stature/out archives).",
+    )
+    parser.add_argument(
+        "--fp-train-keys",
+        default="",
+        help="Optional comma-separated AI Hub file keys for dataset-159 Training image archives.",
+    )
+    parser.add_argument(
+        "--fp-val-keys",
+        default="",
+        help="Optional comma-separated AI Hub file keys for dataset-159 Validation image archives.",
+    )
+    parser.add_argument(
+        "--no-new-classes",
+        action="store_true",
+        help="Keep the 28-class schema instead of adding traffic_cone, trash, trash_bin.",
+    )
+    parser.add_argument(
+        "--extra-map",
+        action="append",
+        default=[],
+        metavar="RAW=CLASS",
+        help="Additional dataset-159 category_name mapping (repeatable, e.g. --extra-map cone_plastic=traffic_cone).",
+    )
+    parser.add_argument(
+        "--inspect-only",
+        action="store_true",
+        help="Download only dataset-159 JSON labels, print category counts/mappings, and exit.",
+    )
+    parser.add_argument(
+        "--skip-pseudo",
+        action="store_true",
+        help="Skip teacher pseudo-labeling (useful on Mac before uploading tar so Colab GPU runs pseudo-labeling).",
+    )
+    parser.add_argument(
+        "--finalize-only",
+        action="store_true",
+        help="Skip AI Hub downloads; run teacher pseudo-labeling + balanced list generation on existing --output.",
+    )
+    parser.add_argument("--train-size", type=int, default=640, help="Long side for train/val JPEGs.")
+    parser.add_argument("--test-size", type=int, default=1280, help="Long side for test/fp_test JPEGs.")
+    parser.add_argument("--quality", type=int, default=90, help="Saved JPEG quality.")
+    parser.add_argument("--val-images", type=int, default=5000, help="Max images in val_subset.txt.")
+    parser.add_argument("--repeat-threshold", type=float, default=0.08, help="LVIS repeat-factor threshold.")
+    parser.add_argument("--max-repeat", type=float, default=8.0, help="Max repeat factor per image.")
+    parser.add_argument("--pseudo-batch", type=int, default=64, help="Batch size for teacher pseudo-labeling.")
+    parser.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 4), help="CPU worker processes.")
+    parser.add_argument("--seed", type=int, default=42, help="Random seed.")
+    return parser.parse_args()
+
+
+def get_api_key() -> str:
+    key = os.environ.get("AIHUB_APIKEY", "").strip()
+    if key:
+        print("Using AI Hub API key from AIHUB_APIKEY.")
+        return key
+    env_file = REPO_ROOT / ".env"
+    if env_file.exists():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line.startswith("AIHUB_APIKEY="):
+                val = line.split("=", 1)[1].strip().strip("\"'")
+                if val:
+                    print("Using AI Hub API key from .env.")
+                    return val
+    key = getpass.getpass("AI Hub API key (input hidden): ").strip()
+    if not key:
+        raise SystemExit("An AI Hub API key is required.")
+    return key
+
+
+def pick_evenly_spaced(items: list, count: int) -> list:
+    if count <= 0:
+        return []
+    if count >= len(items):
+        return list(items)
+    if count == 1:
+        return [items[len(items) // 2]]
+    indices = sorted({round(i * (len(items) - 1) / (count - 1)) for i in range(count)})
+    return [items[i] for i in indices]
+
+
+def fetch_one(remote: aihub.RemoteFile, dataset_key: int, out_dir: Path, work_dir: Path, api_key: str) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    ns = SimpleNamespace(dataset_key=dataset_key, out=out_dir, work=work_dir, keep_tree=False)
+    aihub.fetch(remote, ns, api_key)
+
+
+def _convert_fp_job(job: tuple) -> bool:
+    image_path, stem, boxes, output, split, size, quality, norm_map, active_ids = job
+    cv2.setNumThreads(1)
+    image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+    if image is None:
+        return False
+    height, width = image.shape[:2]
+
+    labels, ignored = [], []
+    for box in boxes:
+        coords = box.get("box") or {}
+        if coords.get("w", 0) <= 0 or coords.get("h", 0) <= 0:
+            continue
+        target = resolve_fp_category(box.get("category_name", ""), norm_map)
+        if target is not None and target in active_ids:
+            labels.append(fp_yolo.yolo_line(active_ids[target], coords, width, height))
+        else:
+            ignored.append(fp_yolo.yolo_line(-1, coords, width, height))
+
+    scale = size / max(width, height)
+    if scale < 1:
+        image = cv2.resize(image, (round(width * scale), round(height * scale)), interpolation=cv2.INTER_AREA)
+    encoded, data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    if not encoded:
+        return False
+
+    (output / "labels" / split / f"{stem}.txt").write_text("".join(f"{line}\n" for line in labels), encoding="utf-8")
+    (output / "ignore" / split / f"{stem}.txt").write_text("".join(f"{line}\n" for line in ignored), encoding="utf-8")
+    dest_img = output / "images" / split / f"{stem}.jpg"
+    partial = dest_img.with_name(dest_img.name + ".tmp")
+    partial.write_bytes(data.tobytes())
+    partial.replace(dest_img)
+    return True
+
+
+def load_fp_annotations(label_dir: Path, viewpoint: str = "Average_stature", place: str = "out") -> tuple[dict[str, tuple[str, str, list[dict]]], Counter]:
+    """Index dataset-159 JSON labels under `label_dir` for matching against streamed image shards.
+
+    Returns `(lookup, category_counts)` where `lookup` maps both `<json_stem>__<img_stem>` and
+    unambiguous `<img_stem>` to `(canonical_stem, video_stem, boxes)`.
+    """
+
+    json_paths = [
+        p for p in sorted(label_dir.rglob("*.json"))
+        if viewpoint in p.parts and place in p.parts
+    ]
+    if not json_paths:
+        # Fallback if the archive extracted without viewpoint/place parent folders.
+        json_paths = sorted(label_dir.rglob("*.json"))
+
+    canonical_frames: dict[str, tuple[str, list[dict]]] = {}
+    short_key_To_canonical: dict[str, str | None] = {}
+    kinds: Counter = Counter()
+
+    for label_path in json_paths:
+        try:
+            payload = json.loads(label_path.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            continue
+        annotation = payload.get("annotation") or {}
+        for frame in annotation.get("annotations") or []:
+            atch = frame.get("atchOrgFileName")
+            if not atch:
+                continue
+            short_name = Path(atch).stem
+            canonical = f"{label_path.stem}__{short_name}"
+            boxes = frame.get("box") or []
+            if len(boxes) >= len(canonical_frames.get(canonical, ("", []))[1]):
+                canonical_frames[canonical] = (label_path.stem, boxes)
+            if short_name not in short_key_To_canonical:
+                short_key_To_canonical[short_name] = canonical
+            elif short_key_To_canonical[short_name] != canonical:
+                short_key_To_canonical[short_name] = None
+
+    for _video_stem, boxes in canonical_frames.values():
+        for box in boxes:
+            kinds[box.get("category_name", "")] += 1
+
+    lookup: dict[str, tuple[str, str, list[dict]]] = {}
+    for canonical, (video_stem, boxes) in canonical_frames.items():
+        lookup[canonical] = (canonical, video_stem, boxes)
+    for short_name, canonical in short_key_To_canonical.items():
+        if canonical is not None and short_name not in lookup:
+            video_stem, boxes = canonical_frames[canonical]
+            lookup[short_name] = (canonical, video_stem, boxes)
+    return lookup, kinds
+
+
+def print_fp_inspection(kinds: Counter, norm_map: dict[str, str], include_new: bool) -> None:
+    print(f"\n{'raw category_name':<26}{'boxes':>10}  {'mapped class':<24}status")
+    print("-" * 74)
+    matched_targets: Counter = Counter()
+    for kind, count in kinds.most_common(60):
+        target = resolve_fp_category(kind, norm_map)
+        if target:
+            matched_targets[target] += count
+            tag = "NEW" if target in NEW_CLASSES else "mapped"
+            print(f"{kind:<26}{count:>10}  {target:<24}{tag}")
+        else:
+            print(f"{kind:<26}{count:>10}  {'(ignored)':<24}-")
+    if include_new:
+        missing_new = [cls for cls in NEW_CLASSES if matched_targets[cls] == 0]
+        if missing_new:
+            print(
+                f"\n[!] Notice: No boxes matched {', '.join(missing_new)} yet. "
+                "Check the raw category_name table above and pass --extra-map RAW_NAME=TARGET_CLASS if needed."
+            )
+        else:
+            summary = ", ".join(f"{cls}: {matched_targets[cls]} boxes" for cls in NEW_CLASSES)
+            print(f"\n[OK] Matched all 3 new hazard classes ({summary}).")
+
+
+def stream_sidewalk_shards(args: argparse.Namespace, api_key: str, active_ids: dict[str, int]) -> None:
+    if args.sidewalk_shards <= 0:
+        return
+
+    all_files = [r for r in aihub.list_files(189) if r.folder == aihub.nfc("바운딩박스")]
+    chosen = pick_evenly_spaced(all_files, args.sidewalk_shards)
+    done_dir = args.work / "done_189"
+    done_dir.mkdir(parents=True, exist_ok=True)
+
+    for split in ("train", "val", "test"):
+        (args.output / "images" / split).mkdir(parents=True, exist_ok=True)
+        (args.output / "labels" / split).mkdir(parents=True, exist_ok=True)
+
+    priority_ids = {active_ids[name] for name in PRIORITY_CLASSES if name in active_ids}
+    sizes = {"train": args.train_size, "val": args.train_size, "test": args.test_size}
+
+    print(f"\n=== Source A: Streaming {len(chosen)}/{len(all_files)} 인도보행 바운딩박스 archives ===")
+    for idx, remote in enumerate(chosen, start=1):
+        marker = done_dir / remote.key
+        if marker.exists():
+            print(f"[{idx}/{len(chosen)}] {remote.name}: already converted, skipping.")
+            continue
+
+        shard_raw = args.work / f"raw_189_{remote.key}"
+        if shard_raw.exists():
+            shutil.rmtree(shard_raw)
+        print(f"\n[{idx}/{len(chosen)}] Fetching {remote.name} (~{remote.size / aihub.GIB:.1f} GB)...")
+        fetch_one(remote, 189, shard_raw, args.work / "dl_189", api_key)
+
+        xml_paths = sorted(shard_raw.rglob("*.xml"))
+        with ProcessPoolExecutor(args.workers) as pool:
+            items = [item for sub in pool.map(cvat_yolo.read_annotations, xml_paths, chunksize=4) for item in sub]
+
+        work: list[tuple[cvat_yolo.ImageItem, str]] = []
+        seen_keys: set[str] = set()
+        for item in items:
+            if item.key in seen_keys:
+                continue
+            seen_keys.add(item.key)
+            split = cvat_yolo.assign_split(item.key)
+            if split in {"train", "val"}:
+                item_classes = {int(line.split()[0]) for line in item.labels}
+                has_priority = bool(item_classes & priority_ids)
+                rng = random.Random(f"{args.seed}:keep189:{item.key}")
+                if not has_priority and rng.random() >= args.sidewalk_common_ratio:
+                    continue
+            work.append((item, split))
+
+        batches = [work[i : i + 256] for i in range(0, len(work), 256)]
+        with ProcessPoolExecutor(args.workers) as pool:
+            for future in [pool.submit(cvat_yolo.convert_batch, b, args.output, sizes, args.quality) for b in batches]:
+                future.result()
+
+        shutil.rmtree(shard_raw, ignore_errors=True)
+        marker.write_text(json.dumps({"name": remote.name, "kept": len(work)}) + "\n", encoding="utf-8")
+        free_gb = shutil.disk_usage(args.output).free / aihub.GIB
+        print(f"Converted {len(work)} frames from {remote.name} and deleted raw files (free disk: {free_gb:.1f} GiB).")
+
+
+def stream_first_person(args: argparse.Namespace, api_key: str, norm_map: dict[str, str], active_ids: dict[str, int]) -> None:
+    all_159 = aihub.list_files(159)
+    label_files = [
+        r for r in all_159
+        if all(aihub.nfc(part) in r.path for part in ("BBOX", "라벨링", "Average_stature/out"))
+    ]
+    if not label_files:
+        raise SystemExit("Could not find BBOX 라벨링 Average_stature/out files in AI Hub dataset 159.")
+
+    label_root = args.work / "fp_labels"
+    done_labels = args.work / "done_159_labels"
+    done_labels.mkdir(parents=True, exist_ok=True)
+    print(f"\n=== Source B: Ensuring {len(label_files)} dataset-159 Average_stature/out JSON label archives ===")
+    for remote in label_files:
+        marker = done_labels / remote.key
+        if marker.exists():
+            continue
+        target = label_root / remote.path / Path(remote.name).stem
+        fetch_one(remote, 159, target, args.work / "dl_159_labels", api_key)
+        marker.touch()
+
+    train_label_dirs = [p for p in label_root.rglob("*") if p.is_dir() and "1.Training" in str(p)] or [label_root]
+    val_label_dirs = [p for p in label_root.rglob("*") if p.is_dir() and "2.Validation" in str(p)] or [label_root]
+
+    train_lookup, train_kinds = load_fp_annotations(
+        label_root / "1.Training" if (label_root / "1.Training").exists() else train_label_dirs[0]
+    )
+    val_lookup, val_kinds = load_fp_annotations(
+        label_root / "2.Validation" if (label_root / "2.Validation").exists() else val_label_dirs[0]
+    )
+    print(f"Indexed {len(train_lookup)} Training keys and {len(val_lookup)} Validation keys (Average_stature/out).")
+    print_fp_inspection(train_kinds + val_kinds, norm_map, include_new=not args.no_new_classes)
+    if args.inspect_only:
+        # Also print new-class density by scene folder (Bridge, Building_area, Market, Park, Residential_area, School)
+        for split_tag in ("1.Training", "2.Validation"):
+            print(f"\n--- New/priority class counts by scene ({split_tag}) ---")
+            for scene_dir in sorted(label_root.rglob("*")):
+                if scene_dir.is_dir() and split_tag in str(scene_dir) and scene_dir.parent.name == "out":
+                    _, skinds = load_fp_annotations(scene_dir)
+                    c_cone = sum(cnt for k, cnt in skinds.items() if resolve_fp_category(k, norm_map) == "traffic_cone")
+                    c_trash = sum(cnt for k, cnt in skinds.items() if resolve_fp_category(k, norm_map) == "trash")
+                    c_bin = sum(cnt for k, cnt in skinds.items() if resolve_fp_category(k, norm_map) == "trash_bin")
+                    print(f"  {scene_dir.name:<22} cone={c_cone:>6}  trash={c_trash:>6}  trash_bin={c_bin:>6}  total_boxes={sum(skinds.values()):>8}")
+        return
+
+    for split in ("train", "val", "fp_test"):
+        for kind in ("images", "labels", "ignore"):
+            (args.output / kind / split).mkdir(parents=True, exist_ok=True)
+
+    train_img_files = [
+        r for r in all_159
+        if all(aihub.nfc(part) in r.path for part in ("1.Training", "BBOX", "원천", "Average_stature/out"))
+    ]
+    if args.fp_train_keys:
+        wanted = {k.strip() for k in args.fp_train_keys.split(",") if k.strip()}
+        train_img_files = [r for r in train_img_files if r.key in wanted]
+    elif args.fp_max_train_shards > 0:
+        train_img_files = pick_evenly_spaced(train_img_files, args.fp_max_train_shards)
+
+    val_img_files = [
+        r for r in all_159
+        if all(aihub.nfc(part) in r.path for part in ("2.Validation", "BBOX", "원천", "Average_stature/out"))
+    ]
+    if args.fp_val_keys:
+        wanted_val = {k.strip() for k in args.fp_val_keys.split(",") if k.strip()}
+        val_img_files = [r for r in val_img_files if r.key in wanted_val]
+    elif args.fp_max_val_shards > 0:
+        val_img_files = pick_evenly_spaced(val_img_files, args.fp_max_val_shards)
+
+    done_159 = args.work / "done_159_images"
+    done_159.mkdir(parents=True, exist_ok=True)
+
+    def process_fp_archives(remotes: list[aihub.RemoteFile], lookup: dict, is_eval: bool) -> None:
+        for idx, remote in enumerate(remotes, start=1):
+            marker = done_159 / f"{'eval' if is_eval else 'tr'}_{remote.key}"
+            if marker.exists():
+                print(f"[{idx}/{len(remotes)}] {remote.name}: already converted, skipping.")
+                continue
+
+            shard_raw = args.work / f"raw_159_{remote.key}"
+            if shard_raw.exists():
+                shutil.rmtree(shard_raw)
+            print(f"\n[{idx}/{len(remotes)}] Fetching {remote.name} (~{remote.size / aihub.GIB:.1f} GB)...")
+            fetch_one(remote, 159, shard_raw, args.work / "dl_159_img", api_key)
+
+            jobs = []
+            seen_canonical: set[str] = set()
+            for img_path in sorted(shard_raw.rglob("*")):
+                if img_path.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
+                    continue
+                hit = lookup.get(img_path.stem)
+                if hit is None:
+                    # Try matching with parent folder prefix `<video>__<frame>`
+                    hit = lookup.get(f"{img_path.parent.name}__{img_path.stem}")
+                if hit is None:
+                    continue
+                canonical, video_stem, boxes = hit
+                if canonical in seen_canonical:
+                    continue
+                seen_canonical.add(canonical)
+
+                out_stem = f"FP_{canonical}"
+                if is_eval:
+                    split = "fp_test"
+                    size = args.test_size
+                else:
+                    mapped = {
+                        resolve_fp_category(b.get("category_name", ""), norm_map)
+                        for b in boxes
+                    }
+                    mapped.discard(None)
+                    has_priority = bool(mapped & PRIORITY_CLASSES)
+                    rng = random.Random(f"{args.seed}:keep159:{canonical}")
+                    if not has_priority and rng.random() >= args.fp_common_ratio:
+                        continue
+                    # Split by video_stem so frames from one video stay in the same split.
+                    split = "val" if random.Random(f"{args.seed}:vid:{video_stem}").random() < 0.1 else "train"
+                    size = args.train_size
+
+                jobs.append((img_path, out_stem, boxes, args.output, split, size, args.quality, norm_map, active_ids))
+
+            written = 0
+            if jobs:
+                with ProcessPoolExecutor(args.workers) as pool:
+                    written = sum(pool.map(_convert_fp_job, jobs, chunksize=32))
+
+            shutil.rmtree(shard_raw, ignore_errors=True)
+            marker.write_text(json.dumps({"name": remote.name, "written": written}) + "\n", encoding="utf-8")
+            free_gb = shutil.disk_usage(args.output).free / aihub.GIB
+            print(f"Converted {written} frames from {remote.name} and deleted raw files (free disk: {free_gb:.1f} GiB).")
+
+    print(f"\n--- Streaming {len(train_img_files)} dataset-159 Training image archives ---")
+    process_fp_archives(train_img_files, train_lookup, is_eval=False)
+    print(f"\n--- Streaming {len(val_img_files)} dataset-159 Validation image archives (for evaluation) ---")
+    process_fp_archives(val_img_files, val_lookup, is_eval=True)
+
+
+def _box_area(box: tuple[float, float, float, float]) -> float:
+    return max(0.0, box[2] - box[0]) * max(0.0, box[3] - box[1])
+
+
+def _iou(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+    inter = _box_area((max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])))
+    if inter <= 0:
+        return 0.0
+    union = _box_area(a) + _box_area(b) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def _overlaps(box: tuple[float, float, float, float], other: tuple[float, float, float, float]) -> bool:
+    inter = _box_area((max(box[0], other[0]), max(box[1], other[1]), min(box[2], other[2]), min(box[3], other[3])))
+    if inter <= 0:
+        return False
+    union = _box_area(box) + _box_area(other) - inter
+    return inter / union >= 0.3 or inter / min(_box_area(box), _box_area(other)) >= 0.5
+
+
+def _read_yolo_boxes(path: Path) -> list[tuple[int, float, float, float, float]]:
+    if not path.exists():
+        return []
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if len(parts) == 5:
+            cls = int(parts[0])
+            cx, cy, w, h = (float(v) for v in parts[1:])
+            out.append((cls, cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2))
+    return out
+
+
+def _format_yolo_box(cls: int, x1: float, y1: float, x2: float, y2: float) -> str:
+    return f"{cls} {(x1 + x2) / 2:.6f} {(y1 + y2) / 2:.6f} {x2 - x1:.6f} {y2 - y1:.6f}"
+
+
+def pseudo_label_frames(args: argparse.Namespace, active_ids: dict[str, int]) -> None:
+    """Fill missing 28-class labels using the existing YOLO11m teacher checkpoint."""
+
+    if not args.teacher.exists():
+        print(f"[!] Teacher weights not found at {args.teacher}; skipping pseudo-labeling.")
+        return
+
+    from ultralytics import YOLO
+    from vision.device import default_device
+
+    marker_dir = args.output / ".pseudo_done"
+    marker_dir.mkdir(parents=True, exist_ok=True)
+
+    candidates: list[tuple[str, Path]] = []
+    for split in ("train", "val"):
+        img_dir = args.output / "images" / split
+        if not img_dir.exists():
+            continue
+        for img_path in sorted(img_dir.glob("*.jpg")):
+            if not (marker_dir / f"{split}_{img_path.stem}").exists():
+                candidates.append((split, img_path))
+
+    if not candidates:
+        print("Pseudo-labeling already completed for all train/val images.")
+        return
+
+    print(f"\n=== Running 28-class teacher pseudo-labeling on {len(candidates)} train/val frames ===")
+    model = YOLO(str(args.teacher))
+    teacher_names = model.names
+    device = default_device()
+    car_id = active_ids.get("car", 1)
+    heavy_vehicle_ids = {name: active_ids[name] for name in ("truck", "bus") if name in active_ids}
+
+    added_counts: Counter = Counter()
+    upgraded_vehicles = 0
+
+    for start in range(0, len(candidates), args.pseudo_batch):
+        batch = candidates[start : start + args.pseudo_batch]
+        results = model.predict(
+            [str(p) for _, p in batch],
+            imgsz=640,
+            conf=0.50,
+            iou=0.50,
+            device=device,
+            verbose=False,
+        )
+        for (split, img_path), res in zip(batch, results):
+            lbl_path = args.output / "labels" / split / f"{img_path.stem}.txt"
+            ign_path = args.output / "ignore" / split / f"{img_path.stem}.txt"
+            gt_boxes = _read_yolo_boxes(lbl_path)
+            ig_boxes = _read_yolo_boxes(ign_path)
+            is_fp = img_path.stem.startswith("FP_")
+
+            updated_gt = list(gt_boxes)
+            extra_lines: list[str] = []
+
+            if res.boxes is not None and len(res.boxes):
+                for cls_tensor, conf_tensor, xyxyn_tensor in zip(res.boxes.cls, res.boxes.conf, res.boxes.xyxyn.tolist()):
+                    cls_name = teacher_names[int(cls_tensor)]
+                    if cls_name not in active_ids:
+                        continue
+                    conf = float(conf_tensor)
+                    pred_box = tuple(float(v) for v in xyxyn_tensor)
+                    if _box_area(pred_box) < 0.003:
+                        continue
+
+                    # Dataset 159 labels trucks and buses as "car": refine when the teacher is confident.
+                    if is_fp and cls_name in heavy_vehicle_ids and conf >= 0.55:
+                        best_idx = None
+                        best_overlap = 0.60
+                        for idx_gt, (gt_cls, *gt_coords) in enumerate(updated_gt):
+                            if gt_cls == car_id:
+                                score = _iou(pred_box, tuple(gt_coords))
+                                if score >= best_overlap:
+                                    best_overlap = score
+                                    best_idx = idx_gt
+                        if best_idx is not None:
+                            _, gx1, gy1, gx2, gy2 = updated_gt[best_idx]
+                            updated_gt[best_idx] = (heavy_vehicle_ids[cls_name], gx1, gy1, gx2, gy2)
+                            upgraded_vehicles += 1
+                            continue
+
+                    min_conf = 0.70 if cls_name in WEAK_PSEUDO_CLASSES else 0.50
+                    if conf < min_conf:
+                        continue
+                    if any(_overlaps(pred_box, tuple(b[1:])) for b in updated_gt):
+                        continue
+                    if any(_overlaps(pred_box, tuple(b[1:])) for b in ig_boxes):
+                        continue
+
+                    target_id = active_ids[cls_name]
+                    updated_gt.append((target_id, *pred_box))
+                    extra_lines.append(_format_yolo_box(target_id, *pred_box))
+                    added_counts[cls_name] += 1
+
+            if extra_lines or updated_gt != gt_boxes:
+                lines = [_format_yolo_box(c, x1, y1, x2, y2) for c, x1, y1, x2, y2 in updated_gt]
+                lbl_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+            (marker_dir / f"{split}_{img_path.stem}").touch()
+
+        done_now = min(start + args.pseudo_batch, len(candidates))
+        if done_now % 2000 < args.pseudo_batch or done_now == len(candidates):
+            print(f"Pseudo-labeled {done_now}/{len(candidates)} frames...")
+
+    print(f"Pseudo-labeling done: added {sum(added_counts.values())} missing boxes, refined {upgraded_vehicles} truck/bus labels.")
+
+
+def write_lists_and_configs(args: argparse.Namespace, active_classes: list[str], norm_map: dict[str, str]) -> None:
+    names = dict(enumerate(active_classes))
+    class_ids = {name: idx for idx, name in names.items()}
+
+    train_dir = args.output / "images" / "train"
+    val_dir = args.output / "images" / "val"
+    train_imgs = sorted(p for p in train_dir.glob("*.jpg")) if train_dir.exists() else []
+    val_imgs = sorted(p for p in val_dir.glob("*.jpg")) if val_dir.exists() else []
+    if not train_imgs:
+        raise SystemExit(f"No training images found in {train_dir}")
+
+    classes_by_img: dict[Path, set[int]] = {}
+    images_per_class: Counter = Counter()
+    for img_path in train_imgs:
+        lbl_path = args.output / "labels" / "train" / f"{img_path.stem}.txt"
+        present = {
+            int(line.split()[0])
+            for line in (lbl_path.read_text(encoding="utf-8").splitlines() if lbl_path.exists() else [])
+            if line.strip()
+        }
+        classes_by_img[img_path] = present
+        images_per_class.update(present)
+
+    total = len(train_imgs)
+    class_factor = {
+        c: min(args.max_repeat, max(1.0, math.sqrt(args.repeat_threshold / (count / total))))
+        for c, count in images_per_class.items()
+        if count > 0
+    }
+
+    rng = random.Random(args.seed)
+    balanced_lines: list[str] = []
+    balanced_counts: Counter = Counter()
+    for img_path, present in classes_by_img.items():
+        factor = max((class_factor.get(c, 1.0) for c in present), default=1.0)
+        repeats = int(factor) + (1 if rng.random() < factor - int(factor) else 0)
+        balanced_lines.extend([f"./images/train/{img_path.name}"] * repeats)
+        for c in present:
+            balanced_counts[c] += repeats
+
+    (args.output / "train_balanced.txt").write_text("\n".join(balanced_lines) + "\n", encoding="utf-8")
+
+    val_sample = sorted(
+        random.Random(args.seed).sample([p.name for p in val_imgs], min(args.val_images, len(val_imgs)))
+    )
+    (args.output / "val_subset.txt").write_text(
+        "".join(f"./images/val/{name}\n" for name in val_sample),
+        encoding="utf-8",
+    )
+
+    finetune_cfg = {
+        "train": "train_balanced.txt",
+        "val": "val_subset.txt",
+        "test": "images/test",
+        "names": names,
+    }
+    (args.output / "data_finetune.yaml").write_text(
+        yaml.safe_dump(finetune_cfg, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+
+    # Sidewalk-only 28-class evaluation config (does not penalize new-class predictions on 28-class test set).
+    sidewalk_test_cfg = {
+        "test": "images/test",
+        "names": dict(enumerate(BASE_CLASSES)),
+    }
+    (args.output / "data_sidewalk_test.yaml").write_text(
+        yaml.safe_dump(sidewalk_test_cfg, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+
+    # First-person Validation evaluation config (scores mapped sidewalk classes + new hazard classes).
+    fp_scored = sorted(
+        ({target for target in norm_map.values() if target in class_ids} | {"car", "truck", "bus"}),
+        key=class_ids.get,
+    )
+    fp_test_cfg = {
+        "fp_test": "images/fp_test",
+        "names": names,
+        "scored": fp_scored,
+        "merge": [["car", "truck", "bus"]],
+    }
+    (args.output / "data_fp_test.yaml").write_text(
+        yaml.safe_dump(fp_test_cfg, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+
+    print(f"\n=== Dataset Summary ({args.output}) ===")
+    print(f"Unique train: {len(train_imgs)} -> balanced epoch entries: {len(balanced_lines)}")
+    print(f"Unique val:   {len(val_imgs)} -> val_subset.txt: {len(val_sample)}")
+    test_cnt = len(list((args.output / "images" / "test").glob("*.jpg"))) if (args.output / "images" / "test").exists() else 0
+    fp_cnt = len(list((args.output / "images" / "fp_test").glob("*.jpg"))) if (args.output / "images" / "fp_test").exists() else 0
+    print(f"Held-out sidewalk test: {test_cnt} | First-person test: {fp_cnt}")
+    print(f"\n{'id':<4}{'class':<26}{'train_imgs':>12}{'repeat':>8}{'epoch_entries':>15}")
+    for cid, cname in names.items():
+        cnt = images_per_class[cid]
+        rep = class_factor.get(cid, 1.0) if cnt else 0.0
+        print(f"{cid:<4}{cname:<26}{cnt:>12}{rep:>8.1f}{balanced_counts[cid]:>15}")
+
+
+def save_cache_tar(dataset_dir: Path, tar_path: Path) -> None:
+    tar_path.parent.mkdir(parents=True, exist_ok=True)
+    partial = tar_path.with_name(tar_path.name + ".partial")
+    print(f"\nSaving ready dataset archive to {tar_path} ...")
+    with tarfile.open(partial, "w") as tar:
+        for item in sorted(dataset_dir.iterdir()):
+            if item.name.startswith("."):
+                continue
+            tar.add(item, arcname=f"{dataset_dir.name}/{item.name}")
+    partial.replace(tar_path)
+    print(f"Cached dataset ({tar_path.stat().st_size / aihub.GIB:.2f} GiB) -> {tar_path}")
+
+
+def restore_cache_tar(dataset_dir: Path, tar_path: Path) -> bool:
+    if not tar_path.exists():
+        return False
+    if (dataset_dir / "data_finetune.yaml").exists():
+        print(f"Dataset already unpacked at {dataset_dir}.")
+        return True
+    print(f"Restoring cached dataset from {tar_path} -> {dataset_dir.parent} ...")
+    dataset_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(tar_path, "r") as tar:
+        tar.extractall(dataset_dir.parent)
+    print(f"Restored {dataset_dir} from cache.")
+    return True
+
+
+def main() -> None:
+    args = parse_args()
+    active_classes = BASE_CLASSES if args.no_new_classes else ALL_CLASSES
+    active_ids = {name: idx for idx, name in enumerate(active_classes)}
+    norm_map = build_fp_category_map(args.extra_map, include_new_classes=not args.no_new_classes)
+
+    if args.finalize_only:
+        if args.cache_tar and args.cache_tar.exists() and not (args.output / "images" / "train").exists():
+            restore_cache_tar(args.output, args.cache_tar)
+        if not args.skip_pseudo:
+            pseudo_label_frames(args, active_ids)
+        write_lists_and_configs(args, active_classes, norm_map)
+        return
+
+    if not args.inspect_only and args.cache_tar and restore_cache_tar(args.output, args.cache_tar):
+        if not args.skip_pseudo:
+            pseudo_label_frames(args, active_ids)
+            write_lists_and_configs(args, active_classes, norm_map)
+        return
+
+    api_key = get_api_key()
+    if args.inspect_only:
+        stream_first_person(args, api_key, norm_map, active_ids)
+        return
+
+    stream_sidewalk_shards(args, api_key, active_ids)
+    stream_first_person(args, api_key, norm_map, active_ids)
+    if not args.skip_pseudo:
+        pseudo_label_frames(args, active_ids)
+    write_lists_and_configs(args, active_classes, norm_map)
+
+    # Clean up temporary download work markers once the full dataset is ready.
+    shutil.rmtree(args.work, ignore_errors=True)
+    if args.cache_tar:
+        save_cache_tar(args.output, args.cache_tar)
+
+
+if __name__ == "__main__":
+    main()

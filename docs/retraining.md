@@ -2,6 +2,8 @@
 
 데이터 준비와 평가는 Mac에서 하고, 시간 단위로 비용이 드는 GPU 서버에서는 학습만 합니다. 지금 앱의 모델은 YOLO11m이고 28종을 탐지합니다. 라벨에서 빠진 물체를 이전 모델(YOLO11s)로 채운 데이터로 학습했습니다. YOLO11은 크기와 관계없이 출력 형식이 같아서, 앱 코드는 고치지 않고 모델 파일만 바꾸면 됩니다.
 
+> **빠른 파인튜닝 (Google AI Ultra / Colab A100, 약 1.5~2.5시간):** Mac에 300GB 데이터를 내려받지 않고 Colab 안에서 바로 AI Hub 데이터를 스트리밍 변환해 기존 `best.pt`를 31종(`traffic_cone` 라바콘, `trash` 쓰레기, `trash_bin` 쓰레기통 추가 + 약한 클래스 보강)으로 빠르게 파인튜닝하려면 [`vision/train_sidewalk_colab.ipynb`](../vision/train_sidewalk_colab.ipynb)를 Colab에서 열어 위에서부터 실행하세요(`scripts/prepare_colab_finetune.py`, `vision/finetune.py` 사용). 아래 1~4단계는 처음부터 전체 27만 장을 다시 학습할 때의 절차입니다.
+
 | 단계 | 어디서 | 걸리는 시간 |
 |---|---|---|
 | 1. 데이터 받기 | Mac | 약 6시간 (40MB/s 기준) |

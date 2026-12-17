@@ -16,10 +16,8 @@ from vision.tracker_logic import ApproachTracker, Detection
 _DEFAULT_MODEL_PATH = (
     _REPO_ROOT
     / "runs"
-    / "detect"
-    / "runs"
     / "sidewalk"
-    / "yolov8n_sidewalk-3"
+    / "yolo11m_31c"
     / "weights"
     / "best.pt"
 )
@@ -63,6 +61,9 @@ KOREAN_LABELS = {
     "dog": "강아지",
     "traffic_light_controller": "신호 제어함",
     "power_controller": "전기 분전함",
+    "traffic_cone": "라바콘",
+    "trash": "쓰레기",
+    "trash_bin": "쓰레기통",
 }
 
 

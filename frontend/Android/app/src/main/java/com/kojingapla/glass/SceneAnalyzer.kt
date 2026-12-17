@@ -114,7 +114,10 @@ class SceneAnalyzer(
             "carrier" to "카트",
             "dog" to "강아지",
             "traffic_light_controller" to "신호 제어함",
-            "power_controller" to "전기 분전함"
+            "power_controller" to "전기 분전함",
+            "traffic_cone" to "라바콘",
+            "trash" to "쓰레기",
+            "trash_bin" to "쓰레기통"
         )
 
         /** Boxes smaller than 1% of the frame are ignored. */

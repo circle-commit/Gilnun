@@ -18,7 +18,7 @@ from ultralytics import YOLO
 from vision.tracker_logic import ApproachTracker, Detection
 
 
-DEFAULT_WEIGHTS = Path("runs/detect/runs/sidewalk/yolov8n_sidewalk-3/weights/best.pt")
+DEFAULT_WEIGHTS = Path("runs/sidewalk/yolo11m_31c/weights/best.pt")
 
 
 @dataclass(frozen=True)

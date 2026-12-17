@@ -42,7 +42,7 @@ from vision.evaluate_app import (
 )
 
 
-DEFAULT_WEIGHTS = Path("runs/sidewalk/yolo11m_sidewalk/weights/best.pt")
+DEFAULT_WEIGHTS = Path("runs/sidewalk/yolo11m_31c/weights/best.pt")
 DEFAULT_DATA = Path("datasets/yolo_sidewalk/data.yaml")
 DEFAULT_OUT = Path("runs/error_analysis")
 MATCH_IOU = 0.5
@@ -51,10 +51,13 @@ MATCH_IOU = 0.5
 GUIDANCE_GROUPS = {
     "vehicle": ["car", "truck", "bus"],
     "two_wheeler": ["bicycle", "motorcycle", "scooter"],
-    "fixed_obstacle": ["pole", "bollard", "tree_trunk", "movable_signage", "barricade", "fire_hydrant"],
+    "fixed_obstacle": ["pole", "bollard", "tree_trunk", "movable_signage", "barricade", "fire_hydrant", "traffic_cone"],
     "person_mobility": ["person", "wheelchair", "stroller", "carrier", "dog"],
     "low_risk": ["bench", "potted_plant", "traffic_light", "traffic_sign"],
-    "other_obstacle": ["parking_meter", "stop", "table", "chair", "kiosk", "traffic_light_controller", "power_controller"],
+    "other_obstacle": [
+        "parking_meter", "stop", "table", "chair", "kiosk", "traffic_light_controller", "power_controller",
+        "trash", "trash_bin",
+    ],
 }
 GROUP_OF = {name: group for group, members in GUIDANCE_GROUPS.items() for name in members}
 

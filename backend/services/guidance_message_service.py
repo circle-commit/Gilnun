@@ -9,7 +9,15 @@ from typing import Any
 
 HIGHEST_RISK_LABELS = {"car", "truck", "bus"}
 HIGH_RISK_LABELS = {"motorcycle", "scooter", "bicycle"}
-MEDIUM_HIGH_RISK_LABELS = {"bollard", "pole", "movable_signage", "tree_trunk", "barricade", "fire_hydrant"}
+MEDIUM_HIGH_RISK_LABELS = {
+    "bollard",
+    "pole",
+    "movable_signage",
+    "tree_trunk",
+    "barricade",
+    "fire_hydrant",
+    "traffic_cone",
+}
 MEDIUM_RISK_LABELS = {"person", "wheelchair", "stroller", "carrier", "dog"}
 LOWER_RISK_LABELS = {"bench", "potted_plant", "traffic_sign", "traffic_light"}
 IMMEDIATE_SPEECH_LABELS = HIGHEST_RISK_LABELS | {"motorcycle", "scooter"}
@@ -24,6 +32,8 @@ OTHER_OBSTACLE_LABELS = {
     "kiosk",
     "traffic_light_controller",
     "power_controller",
+    "trash",
+    "trash_bin",
 }
 OBSTACLE_LABELS = MEDIUM_HIGH_RISK_LABELS | {"bench", "potted_plant"} | OTHER_OBSTACLE_LABELS
 GUIDANCE_LABELS = (
@@ -120,6 +130,9 @@ GROUND_OBSTACLE_DISTANCE_LABELS = {
     "parking_meter",
     "table",
     "fire_hydrant",
+    "traffic_cone",
+    "trash",
+    "trash_bin",
 }
 
 
