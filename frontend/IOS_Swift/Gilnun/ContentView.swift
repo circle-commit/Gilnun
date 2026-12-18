@@ -86,10 +86,30 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
+            #if DEBUG
+            if let debugImage = cam.debugPreviewImage {
+                GeometryReader { geo in
+                    Image(decorative: debugImage, scale: 1.0)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                }
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            } else {
+                CameraPreview(session: cam.session)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            #else
             CameraPreview(session: cam.session)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
+            #endif
 
             TopScrim()
                 .ignoresSafeArea()

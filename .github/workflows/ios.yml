@@ -7,6 +7,7 @@ on:
       - "backend/services/**"
       - "vision/tracker_logic.py"
       - "test_images/**"
+      - "scripts/**"
       - ".github/workflows/ios.yml"
   push:
     branches: [main]
@@ -15,6 +16,7 @@ on:
       - "backend/services/**"
       - "vision/tracker_logic.py"
       - "test_images/**"
+      - "scripts/**"
       - ".github/workflows/ios.yml"
   workflow_dispatch:
 
@@ -40,6 +42,28 @@ jobs:
       # Swift guidance logic vs. the Python backend, Core ML model vs. PyTorch reference.
       - name: Run logic and model tests
         run: frontend/IOS_Swift/Tests/run_tests.sh
+
+      # End-to-end Core ML (31-class detector + braille) + Swift guidance + TTS queue simulation on walking video.
+      - name: Run E2E walking video simulation
+        run: |
+          mkdir -p "$RUNNER_TEMP/e2e_sim"
+          frontend/IOS_Swift/Tools/VideoSim/simulate.sh "$RUNNER_TEMP/e2e_sim/sim_walk_sample.mp4" \
+            --scene-cuts 4,8,12 \
+            --out-video "$RUNNER_TEMP/e2e_sim/sim_walk_annotated.mp4" \
+            --out-json "$RUNNER_TEMP/e2e_sim/sim_walk_report.json" \
+            --expect-classes person,bollard,barricade,traffic_cone,movable_signage \
+            --min-speeches 3 \
+            --max-speeches-per-min 50
+
+      - name: Upload E2E walking simulation artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-walking-simulation
+          path: |
+            ${{ runner.temp }}/e2e_sim/sim_walk_annotated.mp4
+            ${{ runner.temp }}/e2e_sim/sim_walk_report.json
+          if-no-files-found: ignore
 
       # Also compiles the app-only code (camera, speech, UI) that the tests do not cover.
       - name: Build app for iOS Simulator

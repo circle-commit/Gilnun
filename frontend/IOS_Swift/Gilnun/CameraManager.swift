@@ -36,6 +36,11 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     @Published var isCameraRestricted = false
     /// Why the camera stopped, shown and spoken until frames come back; nil while it works.
     @Published var cameraStopMessage: String?
+    #if DEBUG
+    /// Upright frame rendered by `-GilnunVideoFeed` when running in the iOS Simulator without a camera.
+    @Published var debugPreviewImage: CGImage?
+    private var debugVideoFeeder: DebugVideoFeeder?
+    #endif
 
     static let cameraDeniedMessage = "카메라 권한이 꺼져 있어서 보행 안내도 문자 읽기도 할 수 없어요. 설정 앱의 길눈에서 카메라를 켜 주세요."
     static let cameraRestrictedMessage = "이 기기에서는 카메라 사용이 제한되어 있어서 보행 안내도 문자 읽기도 할 수 없어요."
@@ -157,6 +162,9 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     }
 
     deinit {
+        #if DEBUG
+        debugVideoFeeder?.stop()
+        #endif
         watchdogTimer?.invalidate()
         let center = NotificationCenter.default
         for observer in observers {
@@ -259,6 +267,12 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     }
 
     private func checkPermissions() {
+        #if DEBUG
+        if let debugURL = DebugVideoFeeder.configuredVideoURL() {
+            startDebugVideoFeed(url: debugURL)
+            return
+        }
+        #endif
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
             setupSession()
@@ -397,6 +411,56 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         frameWatchdog.start(now: Self.uptime)
         startWatchdogTimer()
     }
+
+    #if DEBUG
+    private func startDebugVideoFeed(url: URL) {
+        videoFieldOfView = 62.0
+        // Simulator CPU lacks hardware ANE acceleration, so give Core ML extra headroom.
+        frameWatchdog.stallAfter = 5.0
+        traceRecorder = DebugTraceRecorder.startIfEnabled(header: [
+            "lidar": .bool(false),
+            "fov": .optionalDouble(videoFieldOfView),
+            "videoFeed": .string(url.lastPathComponent),
+            "liveInterval": .double(liveAnalysisInterval),
+        ])
+        let feeder = DebugVideoFeeder(url: url, analysisQueue: videoQueue)
+        debugVideoFeeder = feeder
+        isSessionConfigured = true
+
+        videoQueue.async { [weak self] in
+            self?.perform(#selector(Self.debugWarmUpModels))
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.frameWatchdog.start(now: Self.uptime)
+                self.startWatchdogTimer()
+            }
+            feeder.start(
+                onPreviewImage: { [weak self] cgImage in
+                    DispatchQueue.main.async {
+                        self?.debugPreviewImage = cgImage
+                    }
+                },
+                onSampleBuffer: { [weak self] sampleBuffer in
+                    self?.perform(#selector(Self.debugReceiveSampleBuffer(_:)), with: sampleBuffer)
+                }
+            )
+        }
+    }
+
+    @objc private func debugWarmUpModels() {
+        let detector = loadObjectDetectorIfNeeded()
+        let segmenter = loadBrailleSegmenterIfNeeded()
+        let dummy = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 540, height: 960))
+        _ = try? detector?.detect(in: dummy)
+        _ = try? segmenter?.segment(in: dummy)
+        NSLog("[GilnunSim] Core ML models warmed up and ready")
+    }
+
+    @objc private func debugReceiveSampleBuffer(_ sampleBuffer: AnyObject) {
+        let buffer = sampleBuffer as! CMSampleBuffer
+        handleFrame(buffer, depthData: nil)
+    }
+    #endif
 
     // MARK: - Camera health
 
@@ -845,7 +909,17 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
                 self.brailleMask = brailleMask
             }
 
+            #if DEBUG
+            if self.debugVideoFeeder != nil, let topBox = boxes.first {
+                NSLog("[GilnunSim] BOX label=%@ risk=%d", topBox.label, topBox.riskScore)
+            }
+            #endif
             guard hasNewGuide else { return }
+            #if DEBUG
+            if self.debugVideoFeeder != nil {
+                NSLog("[GilnunSim] GUIDE risk=%d text=%@", displayedRisk, result.voiceGuide)
+            }
+            #endif
             self.speechManager.speakGuidance(result.voiceGuide, priority: result.speechPriority, onDropped: forget)
         }
     }
