@@ -8,6 +8,25 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private let synthesizer = AVSpeechSynthesizer()
+    private var silentSpeechWorkItem: DispatchWorkItem?
+    private var isSilentSpeaking = false
+
+    private static var isMutedInSimulator: Bool {
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["GILNUN_ENABLE_SIM_AUDIO"] == "1"
+            || UserDefaults.standard.bool(forKey: "GilnunEnableSimAudio") {
+            return false
+        }
+        return true
+        #else
+        return ProcessInfo.processInfo.environment["GILNUN_MUTE_SPEECH"] == "1"
+            || UserDefaults.standard.bool(forKey: "GilnunMuteSpeech")
+        #endif
+    }
+
+    private var isCurrentlySpeaking: Bool {
+        Self.isMutedInSimulator ? isSilentSpeaking : synthesizer.isSpeaking
+    }
     /// Run when a sentence ends, finished or cut off.
     private var finishHandlers: [ObjectIdentifier: () -> Void] = [:]
     /// Run only when a sentence was spoken to its end.
@@ -62,7 +81,7 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         guard !text.isEmpty else { return }
 
         DispatchQueue.main.async {
-            if self.synthesizer.isSpeaking, let current = self.currentPriority,
+            if self.isCurrentlySpeaking, let current = self.currentPriority,
                current > priority || (current == priority && self.speakingNotice == nil) {
                 self.pendingNotice = (text, priority, onFinish)
                 return
@@ -77,9 +96,20 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     func withdrawNotices() {
         DispatchQueue.main.async {
             self.pendingNotice = nil
-            if self.speakingNotice != nil, self.synthesizer.isSpeaking {
+            if self.speakingNotice != nil, self.isCurrentlySpeaking {
+                let cancelled = self.speakingNotice
                 self.speakingNotice = nil
-                self.synthesizer.stopSpeaking(at: .immediate)
+                if Self.isMutedInSimulator {
+                    self.silentSpeechWorkItem?.cancel()
+                    self.silentSpeechWorkItem = nil
+                    self.isSilentSpeaking = false
+                    if let cancelled {
+                        self.utteranceEnded(cancelled, heard: false)
+                    }
+                    self.speakWaiting()
+                } else {
+                    self.synthesizer.stopSpeaking(at: .immediate)
+                }
             }
         }
     }
@@ -94,7 +124,7 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         guard !text.isEmpty else { return }
 
         DispatchQueue.main.async {
-            let playing = self.synthesizer.isSpeaking ? self.currentPriority : nil
+            let playing = self.isCurrentlySpeaking ? self.currentPriority : nil
             let decision = self.guidanceQueue.offer(
                 Guidance(text: text, onDropped: onDropped),
                 priority: priority,
@@ -140,6 +170,7 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     /// Behaves like a navigation app: speaks even when the ring/silent switch is set to
     /// silent, lowers music while speaking and pauses podcasts or audiobooks.
     private func configureAudioSession() {
+        guard !Self.isMutedInSimulator else { return }
         do {
             try AVAudioSession.sharedInstance().setCategory(
                 .playback,
@@ -153,7 +184,7 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
 
     /// Lets other apps' audio return to normal volume between prompts.
     private func deactivateAudioSessionIfIdle() {
-        guard !synthesizer.isSpeaking else { return }
+        guard !Self.isMutedInSimulator, !synthesizer.isSpeaking else { return }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
@@ -165,8 +196,14 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         onDropped: (() -> Void)?,
         isNotice: Bool = false
     ) {
-        let wasSpeaking = synthesizer.isSpeaking
-        synthesizer.stopSpeaking(at: .immediate)
+        let wasSpeaking = isCurrentlySpeaking
+        if Self.isMutedInSimulator {
+            silentSpeechWorkItem?.cancel()
+            silentSpeechWorkItem = nil
+            isSilentSpeaking = false
+        } else {
+            synthesizer.stopSpeaking(at: .immediate)
+        }
         // Guidance cut off before its end was not heard. One that already finished has its
         // didFinish callback on the way and is left to it.
         if let cutOff = speakingGuidance {
@@ -175,13 +212,8 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
                 cutOff.onDropped()
             }
         }
-        try? AVAudioSession.sharedInstance().setActive(true)
 
         let utterance = AVSpeechUtterance(string: text)
-        utterance.rate = 0.48
-        utterance.voice = bestVoice(for: voiceLanguage(for: text))
-        // With VoiceOver on, speak in the voice, speed and pitch the user chose there.
-        utterance.prefersAssistiveTechnologySettings = true
         if let onFinish {
             finishHandlers[ObjectIdentifier(utterance)] = onFinish
         }
@@ -193,6 +225,27 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         }
         speakingNotice = isNotice ? utterance : nil
         currentPriority = priority
+
+        if Self.isMutedInSimulator {
+            isSilentSpeaking = true
+            let duration = max(1.0, Double(text.count) * 0.11)
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.silentSpeechWorkItem = nil
+                self.isSilentSpeaking = false
+                self.utteranceEnded(utterance, heard: true)
+                self.speakWaiting()
+            }
+            silentSpeechWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
+            return
+        }
+
+        try? AVAudioSession.sharedInstance().setActive(true)
+        utterance.rate = 0.48
+        utterance.voice = bestVoice(for: voiceLanguage(for: text))
+        // With VoiceOver on, speak in the voice, speed and pitch the user chose there.
+        utterance.prefersAssistiveTechnologySettings = true
         synthesizer.speak(utterance)
     }
 
@@ -206,7 +259,7 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         if speakingNotice === utterance {
             speakingNotice = nil
         }
-        if !synthesizer.isSpeaking {
+        if !isCurrentlySpeaking {
             currentPriority = nil
         }
         let id = ObjectIdentifier(utterance)
@@ -220,7 +273,7 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     /// Nothing is playing any more: a waiting notice goes first, unless the waiting guidance is
     /// more urgent than it; the notice then waits for that guidance too.
     private func speakWaiting() {
-        guard !synthesizer.isSpeaking else { return }
+        guard !isCurrentlySpeaking else { return }
 
         if let notice = pendingNotice {
             let guidanceFirst = guidanceQueue.waiting.map {

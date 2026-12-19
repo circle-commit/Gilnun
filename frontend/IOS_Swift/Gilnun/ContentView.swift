@@ -1,6 +1,6 @@
 //
 //  ContentView.swift
-//  Gilnun — accessibility-first camera UI (Dynamic Type, Liquid Glass on iOS 26+)
+//  Gilnun — high-contrast color-block assistive UI for low-vision & blind pedestrians
 //
 
 import SwiftUI
@@ -8,12 +8,8 @@ import UIKit
 
 // MARK: - Enums
 private enum AppMode: String, CaseIterable {
-    case live = "실시간"
+    case live = "실시간 보행"
     case ocr  = "문자 읽기"
-
-    var icon: String {
-        self == .live ? "eye.fill" : "text.viewfinder"
-    }
 
     var accessibilityLabel: String {
         self == .live ? "실시간 보행 안내" : "문자 읽기"
@@ -24,8 +20,8 @@ private enum AppMode: String, CaseIterable {
     }
 }
 
-/// How urgent the current guidance is. Shown with color, an icon and a word, so it
-/// never depends on color alone.
+/// How urgent the current guidance is. Shown with a full-bleed surface color, a shape icon,
+/// and a bold Korean stamp so it never depends on color alone.
 private enum Severity {
     case calm, warning, danger
 
@@ -39,42 +35,37 @@ private enum Severity {
         }
     }
 
-    var label: String {
-        switch self {
-        case .calm:    return "안내"
-        case .warning: return "주의"
-        case .danger:  return "위험"
-        }
-    }
+    static let vermilion = Color(red: 1.00, green: 0.27, blue: 0.10) // #FF451A
+    static let acidLime  = Color(red: 0.85, green: 1.00, blue: 0.22) // #D9FF38
+    static let warmStone = Color(red: 0.94, green: 0.92, blue: 0.88) // #F0EBE0
+    static let pureBlack = Color(red: 0.03, green: 0.03, blue: 0.03) // #080808
 
-    var icon: String {
+    var surface: Color {
         switch self {
-        case .calm:    return "info.circle.fill"
-        case .warning: return "exclamationmark.triangle.fill"
-        case .danger:  return "exclamationmark.octagon.fill"
-        }
-    }
-
-    /// System colors, so "Increase Contrast" applies automatically.
-    var color: Color {
-        switch self {
-        case .calm:    return .blue
-        case .warning: return .orange
-        case .danger:  return .red
-        }
-    }
-
-    /// The guidance card's glass tint; each passes WCAG AA with `ink` even over a white scene.
-    var cardFill: Color {
-        switch self {
-        case .calm:    return Color(red: 0.04, green: 0.30, blue: 0.72)
-        case .warning: return Color(red: 1.00, green: 0.70, blue: 0.20)
-        case .danger:  return Color(red: 0.70, green: 0.11, blue: 0.11)
+        case .danger:  return Self.vermilion
+        case .warning: return Self.acidLime
+        case .calm:    return Self.warmStone
         }
     }
 
     var ink: Color {
-        self == .warning ? .black : .white
+        self == .danger ? .white : Self.pureBlack
+    }
+
+    var reticleColor: Color {
+        switch self {
+        case .danger:  return Self.vermilion
+        case .warning: return Self.acidLime
+        case .calm:    return .white
+        }
+    }
+
+    var stamp: String {
+        switch self {
+        case .danger:  return "● 긴급 위험 경고"
+        case .warning: return "▲ 전방 주의 안내"
+        case .calm:    return "■ 직진 보행 안전"
+        }
     }
 }
 
@@ -83,352 +74,469 @@ struct ContentView: View {
     @StateObject private var cam = CameraManager()
     @State private var mode: AppMode = .live
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        ZStack {
-            #if DEBUG
-            if let debugImage = cam.debugPreviewImage {
-                GeometryReader { geo in
-                    Image(decorative: debugImage, scale: 1.0)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
-                }
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            } else {
-                CameraPreview(session: cam.session)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-            #else
-            CameraPreview(session: cam.session)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            #endif
-
-            TopScrim()
-                .ignoresSafeArea()
-
-            if mode == .live {
-                BrailleOverlay(mask: cam.brailleMask, imageSize: cam.liveImageSize)
-                    .ignoresSafeArea()
-
-                BoundingBoxOverlay(boxes: cam.liveBoxes, imageSize: cam.liveImageSize)
-                    .ignoresSafeArea()
-
-                if severity == .danger {
-                    DangerEdge()
-                        .ignoresSafeArea()
-                        .transition(.opacity)
-                }
-            }
-
-            VStack(spacing: 12) {
-                StatusChip(text: statusText, color: statusColor)
-
-                Spacer(minLength: 0)
-
-                if cam.isCameraDenied {
-                    CameraAccessCard(message: cam.cameraAccessMessage, canOpenSettings: !cam.isCameraRestricted)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                } else if let stopMessage = cam.cameraStopMessage {
-                    GuidanceCard(message: stopMessage, severity: .warning)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                } else if mode == .live, !cam.latestGuide.isEmpty {
-                    GuidanceCard(message: cam.latestGuide, severity: severity)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-
-                if mode == .ocr, !cam.isCameraDenied, let text = cam.latestDetectedText, !text.isEmpty {
-                    OcrCard(text: text, onRepeat: cam.repeatLastText)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-
-                ModeSwitcher(selected: $mode) { m in
-                    cam.switchMode(to: m.processingMode)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-        }
-        // Anyone who can't find the mode buttons can switch from anywhere on screen:
-        // double tap without VoiceOver, two-finger double tap (Magic Tap) with VoiceOver.
-        // In text mode a single tap repeats the last text.
-        .contentShape(Rectangle())
-        .gesture(TapGesture(count: 2).onEnded { toggleMode() }
-            .exclusively(before: TapGesture().onEnded { if mode == .ocr { cam.repeatLastText() } }))
-        .accessibilityAction(.magicTap) { toggleMode() }
-        .preferredColorScheme(.dark)
-        .animation(transition, value: severity)
-        .animation(transition, value: cam.latestGuide)
-        .animation(transition, value: mode)
-        .onAppear { cam.setMode(mode.processingMode) }
-    }
-
-    private func toggleMode() {
-        let next: AppMode = mode == .live ? .ocr : .live
-        withAnimation(reduceMotion ? nil : .snappy) {
-            mode = next
-        }
-        cam.switchMode(to: next.processingMode)
-    }
-
-    private var transition: Animation? {
-        reduceMotion ? nil : .smooth(duration: 0.3)
-    }
+    @Environment(\.openURL) private var openURL
 
     private var severity: Severity {
         Severity(riskScore: cam.latestLiveRiskScore)
     }
 
+    private var primaryBox: LiveGuidanceBox? {
+        mode == .live ? cam.liveBoxes.first : nil
+    }
+
     private var statusText: String {
-        if cam.isCameraDenied { return cam.isCameraRestricted ? "카메라를 쓸 수 없어요" : "카메라 권한이 필요해요" }
-        if cam.cameraStopMessage != nil { return "카메라가 멈췄어요" }
+        if cam.isCameraDenied {
+            return cam.isCameraRestricted ? "카메라 제한됨" : "카메라 권한 필요"
+        }
+        if cam.cameraStopMessage != nil {
+            return "카메라 멈춤"
+        }
         switch mode {
         case .live: return cam.isLiveAnalysisRunning ? "주변을 살피는 중" : "카메라 준비 중"
         case .ocr:  return cam.liveOCRStatus.rawValue
         }
     }
 
-    private var statusColor: Color {
-        if cam.isCameraDenied || cam.cameraStopMessage != nil { return .red }
-        switch mode {
-        case .live: return cam.isLiveAnalysisRunning ? .green : .gray
-        case .ocr:  return .cyan
-        }
-    }
-}
-
-// MARK: - Surfaces
-private extension View {
-    /// Liquid Glass on iOS 26 and later; a frosted material with a hairline edge before that.
-    /// Both follow the "Reduce Transparency" and "Increase Contrast" settings.
-    @ViewBuilder
-    func glassSurface(in shape: some Shape) -> some View {
-        if #available(iOS 26.0, *) {
-            glassEffect(.regular, in: shape)
-        } else {
-            background(.regularMaterial, in: shape)
-                .overlay(shape.stroke(Color.white.opacity(0.15), lineWidth: 0.5))
-        }
-    }
-}
-
-// MARK: - Status Chip
-private struct StatusChip: View {
-    let text: String
-    let color: Color
-
     var body: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(color)
-                .frame(width: 8, height: 8)
-            Text(text)
-                .font(.subheadline.weight(.semibold))
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .glassSurface(in: Capsule())
-        .accessibilityElement(children: .combine)
-    }
-}
-
-// MARK: - Guidance Card
-private struct GuidanceCard: View {
-    let message: String
-    let severity: Severity
-
-    var body: some View {
-        let parts = Self.split(message)
-        let isDanger = severity == .danger
-
-        VStack(alignment: .leading, spacing: 6) {
-            Label(severity.label, systemImage: severity.icon)
-                .font(.headline)
-                .foregroundStyle(severity.ink)
-
-            Text(parts.headline)
-                .font(isDanger ? .largeTitle.bold() : .title.bold())
-                .foregroundStyle(severity.ink)
-
-            if let detail = parts.detail {
-                // Full-contrast text; size alone sets the hierarchy for low-vision readers.
-                Text(detail)
-                    .font(.title3)
-                    .foregroundStyle(severity.ink)
+        GeometryReader { geo in
+            if mode == .ocr {
+                ocrDualContrastLayout(size: geo.size, safeBottom: geo.safeAreaInsets.bottom)
+            } else {
+                liveColorBlockLayout(size: geo.size, safeBottom: geo.safeAreaInsets.bottom)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(20)
-        .modifier(CardBackground(severity: severity))
-        .accessibilityElement(children: .combine)
+        .ignoresSafeArea()
+        // Anyone who can't find the mode buttons can switch from anywhere on screen:
+        // double tap without VoiceOver, two-finger double tap (Magic Tap) with VoiceOver.
+        // In text mode a single tap repeats the last text.
+        .contentShape(Rectangle())
+        .gesture(
+            TapGesture(count: 2).onEnded { toggleMode() }
+                .exclusively(before: TapGesture().onEnded {
+                    if mode == .ocr, !cam.isCameraDenied {
+                        cam.repeatLastText()
+                    }
+                })
+        )
+        .accessibilityAction(.magicTap) { toggleMode() }
+        .preferredColorScheme(.dark)
+        .onAppear { cam.setMode(mode.processingMode) }
     }
 
-    /// "잠시 멈춰 주세요. 정면에 차량이 가까워요." → headline + detail.
-    static func split(_ message: String) -> (headline: String, detail: String?) {
-        guard let end = message.range(of: ". ") else { return (message, nil) }
+    private func toggleMode() {
+        selectMode(mode == .live ? .ocr : .live)
+    }
 
+    private func selectMode(_ next: AppMode) {
+        guard next != mode else { return }
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+            mode = next
+        }
+        cam.switchMode(to: next.processingMode)
+    }
+
+    // MARK: - Camera Viewport (1:1 aspect-fill coordinate space with overlays)
+    @ViewBuilder
+    private func cameraFeedView(width: CGFloat, height: CGFloat) -> some View {
+        #if DEBUG
+        if let debugImage = cam.debugPreviewImage {
+            Image(decorative: debugImage, scale: 1.0)
+                .resizable()
+                .scaledToFill()
+                .frame(width: width, height: height)
+                .clipped()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        } else {
+            CameraPreview(session: cam.session)
+                .frame(width: width, height: height)
+                .clipped()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        #else
+        CameraPreview(session: cam.session)
+            .frame(width: width, height: height)
+            .clipped()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        #endif
+    }
+
+    // MARK: - Live Mode: Top Camera Viewport + Bottom Full-Bleed Color Block
+    @ViewBuilder
+    private func liveColorBlockLayout(size: CGSize, safeBottom: CGFloat) -> some View {
+        let topHeight = round(size.height * 0.46)
+        let effectiveSurface: Color = cam.isCameraDenied
+            ? Severity.vermilion
+            : (cam.cameraStopMessage != nil ? Severity.acidLime : severity.surface)
+        let effectiveInk: Color = cam.isCameraDenied
+            ? .white
+            : (cam.cameraStopMessage != nil ? Severity.pureBlack : severity.ink)
+        let copy = liveHeroCopy
+
+        VStack(spacing: 0) {
+            // Top 46%: Uncluttered Live Camera Viewport + Acid-Lime Braille + Corner Reticle
+            ZStack {
+                Color.black
+                cameraFeedView(width: size.width, height: topHeight)
+
+                TopScrim()
+
+                BrailleOverlay(
+                    mask: cam.brailleMask,
+                    imageSize: cam.liveImageSize,
+                    tint: Severity.acidLime.opacity(0.55)
+                )
+
+                BrutalistReticleOverlay(
+                    boxes: cam.liveBoxes,
+                    imageSize: cam.liveImageSize
+                )
+            }
+            .frame(width: size.width, height: topHeight)
+            .clipped()
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(Severity.pureBlack)
+                    .frame(height: 3)
+            }
+
+            // Bottom 54%: Full-Bleed High-Contrast Assistive Color Block
+            VStack(alignment: .leading, spacing: 0) {
+                // 1. Structural Meta Bar (2pt solid rule)
+                HStack(alignment: .center, spacing: 12) {
+                    Text(liveStateStamp)
+                        .font(.subheadline.weight(.black))
+                        .tracking(0.4)
+                    Spacer(minLength: 8)
+                    Text(liveMetricBadge)
+                        .font(.system(.subheadline, design: .monospaced).weight(.black))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(effectiveInk.opacity(0.12), ignoresSafeAreaEdges: [])
+                }
+                .foregroundStyle(effectiveInk)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill(effectiveInk.opacity(0.26))
+                        .frame(height: 2)
+                }
+
+                // 2. Massive Hero Typography Zone (+ Settings button if camera permission is off)
+                VStack(alignment: .leading, spacing: 10) {
+                    Spacer(minLength: 4)
+
+                    Text(copy.giant)
+                        .font(.system(size: 44, weight: .black))
+                        .foregroundStyle(effectiveInk)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.62)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if !copy.sub.isEmpty {
+                        Text(copy.sub)
+                            .font(.title3.weight(.heavy))
+                            .foregroundStyle(effectiveInk.opacity(0.90))
+                            .lineLimit(3)
+                            .minimumScaleFactor(0.75)
+                    }
+
+                    if cam.isCameraDenied, !cam.isCameraRestricted {
+                        settingsButton(ink: Severity.pureBlack, fill: .white)
+                            .padding(.top, 6)
+                    }
+
+                    Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 20)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .transaction { $0.animation = nil }
+                .accessibilityElement(children: .contain)
+
+                // 3. Full-Width Solid Black Mode Command Strip
+                modeCommandBar(safeBottom: safeBottom)
+            }
+            .frame(width: size.width, height: size.height - topHeight)
+            .background(effectiveSurface, ignoresSafeAreaEdges: .bottom)
+        }
+    }
+
+    // MARK: - OCR Mode: Inverted Dual-Contrast (Pure White Readout + Pure Black Action Block)
+    @ViewBuilder
+    private func ocrDualContrastLayout(size: CGSize, safeBottom: CGFloat) -> some View {
+        let topStripHeight = round(size.height * 0.25)
+        let hasText = (cam.latestDetectedText?.isEmpty == false)
+        let mainOCRText: String = {
+            if cam.isCameraDenied { return cam.cameraAccessMessage }
+            if let stop = cam.cameraStopMessage { return stop }
+            return hasText ? (cam.latestDetectedText ?? "") : cam.liveOCRStatus.rawValue
+        }()
+
+        VStack(spacing: 0) {
+            // Top 25%: Compact Live Camera Viewfinder Strip
+            ZStack(alignment: .bottomLeading) {
+                Color.black
+                cameraFeedView(width: size.width, height: topStripHeight)
+                TopScrim()
+
+                HStack {
+                    Text("OCR VIEWFINDER")
+                        .font(.system(.caption, design: .monospaced).weight(.black))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Severity.pureBlack, ignoresSafeAreaEdges: [])
+                        .foregroundStyle(Severity.acidLime)
+                    Spacer()
+                    Text(statusText)
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Severity.pureBlack.opacity(0.84), ignoresSafeAreaEdges: [])
+                        .foregroundStyle(Color.white)
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+                .accessibilityHidden(true)
+            }
+            .frame(width: size.width, height: topStripHeight)
+            .clipped()
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(Severity.pureBlack).frame(height: 3)
+            }
+
+            // Middle Pure White Block (#FFFFFF) + Pure Black Giant Typography (#080808)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text(cam.isCameraDenied
+                         ? "카메라 권한 안내"
+                         : (hasText ? "인식된 문자 · 탭하여 다시 듣기" : "카메라로 글씨를 비춰 주세요"))
+                        .font(.caption.weight(.black))
+                        .tracking(0.6)
+                        .foregroundStyle(Color.black.opacity(0.58))
+                    Spacer()
+                    Text("고대비 리더")
+                        .font(.caption2.weight(.black))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Severity.pureBlack, ignoresSafeAreaEdges: [])
+                        .foregroundStyle(Color.white)
+                }
+
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text(mainOCRText)
+                            .font(.system(size: hasText ? 34 : 28, weight: .black))
+                            .foregroundStyle(Severity.pureBlack)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                        if cam.isCameraDenied, !cam.isCameraRestricted {
+                            settingsButton(ink: .white, fill: Severity.pureBlack)
+                        }
+                    }
+                    .padding(.vertical, 8)
+                }
+            }
+            .padding(22)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .background(Color.white, ignoresSafeAreaEdges: [])
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(hasText ? "읽은 문자: \(mainOCRText)" : mainOCRText)
+            .accessibilityHint(hasText ? "두 번 탭하면 다시 읽어요." : "")
+
+            // Bottom Pure Black Block (#080808) + Giant Acid-Lime Repeat CTA + Mode Switch Bar
+            VStack(spacing: 0) {
+                if !cam.isCameraDenied {
+                    Button {
+                        cam.repeatLastText()
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("● 음성 낭독 컨트롤")
+                                    .font(.caption.weight(.black))
+                                    .foregroundStyle(Color.white.opacity(0.68))
+                                Text("다시 듣기 ↻")
+                                    .font(.system(size: 28, weight: .black))
+                                    .foregroundStyle(Severity.acidLime)
+                            }
+                            Spacer()
+                            Image(systemName: "speaker.wave.3.fill")
+                                .font(.title2.weight(.black))
+                                .foregroundStyle(Severity.pureBlack)
+                                .frame(width: 52, height: 52)
+                                .background(Severity.acidLime, ignoresSafeAreaEdges: [])
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 14)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("읽은 문자 다시 듣기")
+                    .accessibilityHint("마지막으로 읽은 문자를 음성으로 다시 들려줘요.")
+
+                    Rectangle()
+                        .fill(Color.white.opacity(0.18))
+                        .frame(height: 1.5)
+                }
+
+                modeCommandBar(safeBottom: safeBottom)
+            }
+            .frame(width: size.width)
+            .background(Severity.pureBlack, ignoresSafeAreaEdges: .bottom)
+        }
+    }
+
+    // MARK: - Shared Tactile Mode Bar & Settings CTA
+    private func modeCommandBar(safeBottom: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            modeButton(for: .live)
+
+            Rectangle()
+                .fill(Color.white.opacity(0.22))
+                .frame(width: 1.5, height: 34)
+
+            modeButton(for: .ocr)
+        }
+        .padding(.bottom, max(10, safeBottom))
+        .background(Severity.pureBlack, ignoresSafeAreaEdges: .bottom)
+    }
+
+    private func modeButton(for item: AppMode) -> some View {
+        let isSelected = mode == item
+        return Button {
+            selectMode(item)
+        } label: {
+            HStack(spacing: 8) {
+                if isSelected {
+                    Circle()
+                        .fill(Severity.acidLime)
+                        .frame(width: 9, height: 9)
+                }
+                Text(item.rawValue)
+                    .font(.headline.weight(.black))
+                if !isSelected {
+                    Image(systemName: item == .ocr ? "arrow.right" : "arrow.left")
+                        .font(.subheadline.weight(.black))
+                }
+            }
+            .foregroundStyle(isSelected ? Severity.acidLime : Color.white)
+            .frame(maxWidth: .infinity, minHeight: 58)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(item.accessibilityLabel)
+        .accessibilityHint("두 손가락으로 두 번 탭해도 모드를 바꿀 수 있어요.")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private func settingsButton(ink: Color, fill: Color) -> some View {
+        Button {
+            if let url = URL(string: UIApplication.openSettingsURLString) {
+                openURL(url)
+            }
+        } label: {
+            HStack {
+                Text("설정 열기")
+                    .font(.title3.weight(.black))
+                Spacer()
+                Image(systemName: "arrow.up.right")
+                    .font(.headline.weight(.black))
+            }
+            .foregroundStyle(ink)
+            .padding(.horizontal, 20)
+            .frame(maxWidth: .infinity, minHeight: 54)
+            .background(fill, ignoresSafeAreaEdges: [])
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("설정 앱에서 길눈의 카메라 권한을 켤 수 있어요.")
+    }
+
+    // MARK: - Live Copy Formatting
+    private var liveStateStamp: String {
+        if cam.isCameraDenied {
+            return cam.isCameraRestricted ? "● 카메라 사용 제한" : "● 카메라 권한 필요"
+        }
+        if cam.cameraStopMessage != nil {
+            return "▲ 카메라 일시 정지"
+        }
+        if severity == .calm && !cam.isLiveAnalysisRunning {
+            return "■ 카메라 준비 중"
+        }
+        return severity.stamp
+    }
+
+    private var liveMetricBadge: String {
+        if cam.isCameraDenied { return "OFF" }
+        if cam.cameraStopMessage != nil { return "PAUSED" }
+        if let box = primaryBox {
+            if let dist = box.distanceText {
+                return "\(box.positionLabel) · \(dist.uppercased())"
+            }
+            return "\(box.label) · \(box.positionLabel)"
+        }
+        switch severity {
+        case .danger:  return "STOP"
+        case .warning: return "CAUTION"
+        case .calm:    return "CLEAR"
+        }
+    }
+
+    /// Promotes the short imperative phrase ("잠시 멈춰 주세요" / "천천히 이동해 주세요") into the
+    /// 44pt hero headline so low-vision pedestrians recognize what to do in ~0.1 s.
+    private var liveHeroCopy: (giant: String, sub: String) {
+        if cam.isCameraDenied {
+            let p = Self.splitSentences(cam.cameraAccessMessage)
+            return (cam.isCameraRestricted ? "카메라 제한됨" : "카메라 권한 켜기", p.detail ?? p.headline)
+        }
+        if let stop = cam.cameraStopMessage {
+            let p = Self.splitSentences(stop)
+            return ("카메라 멈춤", p.headline)
+        }
+        if !cam.latestGuide.isEmpty {
+            let p = Self.splitSentences(cam.latestGuide)
+            if let detail = p.detail, !detail.isEmpty {
+                if detail.count <= p.headline.count {
+                    return (Self.trimPeriod(detail), p.headline)
+                } else {
+                    return (Self.trimPeriod(p.headline), detail)
+                }
+            }
+            let subMeta = primaryBox.map {
+                [$0.label, $0.positionLabel, $0.distanceText].compactMap { $0 }.joined(separator: " · ")
+            } ?? statusText
+            return (Self.trimPeriod(p.headline), subMeta)
+        }
+        if let box = primaryBox {
+            let meta = [box.positionLabel, box.distanceText].compactMap { $0 }.joined(separator: " · ")
+            return ("\(box.label) 감지", meta.isEmpty ? "주변을 계속 살피고 있어요" : meta)
+        }
+        return (
+            cam.isLiveAnalysisRunning ? "직진 안전" : "준비 중",
+            cam.isLiveAnalysisRunning ? "전방 보행로가 깨끗해요" : "비전 모델을 불러오고 있어요"
+        )
+    }
+
+    private static func splitSentences(_ message: String) -> (headline: String, detail: String?) {
+        guard let end = message.range(of: ". ") else { return (message, nil) }
         let headline = String(message[..<end.lowerBound]) + "."
         let detail = message[end.upperBound...].trimmingCharacters(in: .whitespaces)
         return (headline, detail.isEmpty ? nil : detail)
     }
-}
 
-/// Glass tinted with the severity color: nearly opaque, so the text keeps its contrast
-/// over any camera image.
-private struct CardBackground: ViewModifier {
-    let severity: Severity
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
-        content
-            .background(severity.cardFill.opacity(0.9), in: shape)
-            .glassSurface(in: shape)
-    }
-}
-
-// MARK: - Camera Access Card
-/// Shown while the camera cannot be used: what is wrong, and a direct way to fix it when
-/// Settings can (access denied, not restricted by Screen Time or device management).
-private struct CameraAccessCard: View {
-    let message: String
-    let canOpenSettings: Bool
-    @Environment(\.openURL) private var openURL
-
-    var body: some View {
-        let parts = GuidanceCard.split(message)
-
-        VStack(alignment: .leading, spacing: 12) {
-            Label(canOpenSettings ? "카메라 권한이 필요해요" : "카메라를 쓸 수 없어요", systemImage: "camera.fill")
-                .font(.headline)
-                .foregroundStyle(Severity.danger.ink)
-
-            Text(parts.headline)
-                .font(.title.bold())
-                .foregroundStyle(Severity.danger.ink)
-
-            if let detail = parts.detail {
-                Text(detail)
-                    .font(.title3)
-                    .foregroundStyle(Severity.danger.ink)
-            }
-
-            if canOpenSettings {
-                Button {
-                    if let url = URL(string: UIApplication.openSettingsURLString) {
-                        openURL(url)
-                    }
-                } label: {
-                    Text("설정 열기")
-                        .font(.title3.bold())
-                        .foregroundStyle(Color.black)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(Color.white, in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("설정 앱에서 길눈의 카메라 권한을 켤 수 있어요.")
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(20)
-        .modifier(CardBackground(severity: .danger))
-    }
-}
-
-// MARK: - OCR Card
-private struct OcrCard: View {
-    let text: String
-    let onRepeat: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("읽은 문자", systemImage: "text.viewfinder")
-                .font(.headline)
-                .foregroundStyle(Color.cyan)
-
-            Text(text)
-                .font(.title2.bold())
-                .lineLimit(8)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(20)
-        .glassSurface(in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityHint("두 번 탭하면 다시 읽어요.")
-        .accessibilityAction { onRepeat() }
-    }
-}
-
-// MARK: - Mode Switcher
-private struct ModeSwitcher: View {
-    @Binding var selected: AppMode
-    let onChange: (AppMode) -> Void
-
-    @Namespace private var selection
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(AppMode.allCases, id: \.self) { mode in
-                Button {
-                    withAnimation(reduceMotion ? nil : .snappy) {
-                        selected = mode
-                    }
-                    onChange(mode)
-                } label: {
-                    segment(for: mode)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(mode.accessibilityLabel)
-                .accessibilityHint("두 손가락으로 두 번 탭해도 모드를 바꿀 수 있어요.")
-                .accessibilityAddTraits(selected == mode ? .isSelected : [])
-            }
-        }
-        .padding(5)
-        .glassSurface(in: Capsule())
-    }
-
-    private func segment(for mode: AppMode) -> some View {
-        let isSelected = selected == mode
-        // At accessibility text sizes the label goes under the icon so it still fits.
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(spacing: 4))
-            : AnyLayout(HStackLayout(spacing: 8))
-
-        return layout {
-            Image(systemName: mode.icon)
-            Text(mode.rawValue)
-        }
-        .font(.headline)
-        .foregroundStyle(isSelected ? Color.black : Color.primary)
-        .frame(maxWidth: .infinity, minHeight: 52)
-        .padding(.vertical, typeSize.isAccessibilitySize ? 8 : 0)
-        .background {
-            if isSelected {
-                Capsule()
-                    .fill(Color.white)
-                    .matchedGeometryEffect(id: "selection", in: selection)
-            }
-        }
-        .contentShape(Capsule())
+    private static func trimPeriod(_ text: String) -> String {
+        text.hasSuffix(".") ? String(text.dropLast()) : text
     }
 }
 
 // MARK: - Top Scrim
-/// Keeps the status bar legible over a bright camera image.
+/// Keeps the iOS status bar legible over a bright outdoor camera image.
 private struct TopScrim: View {
     var body: some View {
         VStack(spacing: 0) {
-            LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .top, endPoint: .bottom)
-                .frame(height: 120)
+            LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: 96)
             Spacer(minLength: 0)
         }
         .allowsHitTesting(false)
@@ -436,40 +544,13 @@ private struct TopScrim: View {
     }
 }
 
-// MARK: - Danger Edge
-/// A red glow spreading in from the screen's rounded edges while the guidance is "위험".
-private struct DangerEdge: View {
-    var body: some View {
-        glow
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-
-    @ViewBuilder
-    private var glow: some View {
-        if #available(iOS 26.0, *) {
-            blurredEdge(ConcentricRectangle())
-        } else {
-            // shortcut: no public API for the display corner radius before iOS 26, so 55 pt
-            // (the largest current iPhone corner) keeps the corners lit on every model.
-            blurredEdge(RoundedRectangle(cornerRadius: 55, style: .continuous))
-        }
-    }
-
-    /// A wide stroke on the screen edge, blurred so it fades toward the middle.
-    private func blurredEdge(_ shape: some Shape) -> some View {
-        shape
-            .stroke(Color.red.opacity(0.75), lineWidth: 90)
-            .blur(radius: 40)
-    }
-}
-
 // MARK: - Braille Block Overlay
-/// Paints the braille guide blocks in a bright color, because worn or gray blocks are hard
-/// to see. Decorative: the spoken guidance already says where they are.
+/// Paints the braille guide blocks in high-visibility acid lime, because worn or gray blocks
+/// are hard to see. Decorative: the spoken guidance already says where they are.
 private struct BrailleOverlay: View {
     let mask: BrailleMask
     let imageSize: CGSize
+    var tint: Color
 
     var body: some View {
         Canvas { context, size in
@@ -477,28 +558,28 @@ private struct BrailleOverlay: View {
             let cellWidth = 1 / CGFloat(BrailleMask.columns)
             let cellHeight = 1 / CGFloat(BrailleMask.rows)
             for row in 0..<BrailleMask.rows {
-                // One rect per run of filled cells keeps the path small.
                 var column = 0
                 while column < BrailleMask.columns {
                     guard mask[column, row] else { column += 1; continue }
                     let start = column
                     while column < BrailleMask.columns, mask[column, row] { column += 1 }
-                    let cells = CGRect(x: CGFloat(start) * cellWidth, y: CGFloat(row) * cellHeight,
-                                       width: CGFloat(column - start) * cellWidth, height: cellHeight)
+                    let cells = CGRect(
+                        x: CGFloat(start) * cellWidth,
+                        y: CGFloat(row) * cellHeight,
+                        width: CGFloat(column - start) * cellWidth,
+                        height: cellHeight
+                    )
                     path.addRect(aspectFillRect(cells, image: imageSize, view: size))
                 }
             }
-            context.fill(path, with: .color(Color(red: 0, green: 0.9, blue: 1).opacity(0.5)))
+            context.fill(path, with: .color(tint))
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 }
 
-/// Maps a normalized (0...1) image-space rect onto the `.resizeAspectFill` camera
-/// preview. Aspect-fill scales the image by the *larger* axis ratio and center-crops
-/// the overflow, so we apply the same scale and centering offsets the preview layer
-/// uses — this is what keeps an overlay locked to the real object on screen.
+/// Maps a normalized (0...1) image-space rect onto a `.resizeAspectFill` camera viewport.
 private func aspectFillRect(_ n: CGRect, image imageSize: CGSize, view: CGSize) -> CGRect {
     guard imageSize.width > 0, imageSize.height > 0 else { return .zero }
     let scale = max(view.width / imageSize.width, view.height / imageSize.height)
@@ -514,10 +595,10 @@ private func aspectFillRect(_ n: CGRect, image imageSize: CGSize, view: CGSize) 
     )
 }
 
-// MARK: - Bounding Box Overlay
-/// Highlights the most important detection. Decorative for sighted and low-vision
-/// users — hidden from VoiceOver so the voice guidance remains the primary channel.
-private struct BoundingBoxOverlay: View {
+// MARK: - High-Contrast Corner Bracket Reticle
+/// Highlights the primary hazard with thick corner brackets instead of an opaque rectangle,
+/// preserving residual vision inside the target while keeping high visibility.
+private struct BrutalistReticleOverlay: View {
     let boxes: [LiveGuidanceBox]
     let imageSize: CGSize
 
@@ -526,67 +607,61 @@ private struct BoundingBoxOverlay: View {
             let bounds = CGRect(origin: .zero, size: geo.size)
             ZStack(alignment: .topLeading) {
                 ForEach(boxes) { box in
-                    // Map into preview space, then clip to the visible preview bounds so a
-                    // box never spills past the cropped edges of the aspect-fill image.
-                    let frame = aspectFillRect(box.rect, image: imageSize, view: geo.size).intersection(bounds)
-                    if !frame.isNull, frame.width > 1, frame.height > 1 {
-                        BoundingBoxView(box: box, frame: frame)
+                    let visible = aspectFillRect(box.rect, image: imageSize, view: geo.size).intersection(bounds)
+                    if !visible.isNull, visible.width > 10, visible.height > 10 {
+                        let color = Severity(riskScore: box.riskScore).reticleColor
+                        reticle(for: box, rect: visible, color: color)
                     }
                 }
             }
-            // Pin the stack to the top-left; box offsets are measured from the preview origin.
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
-            .clipped()  // guarantees nothing (box edges or label) draws outside the preview
+            .clipped()
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
-}
 
-private struct BoundingBoxView: View {
-    let box: LiveGuidanceBox
-    let frame: CGRect
+    @ViewBuilder
+    private func reticle(for box: LiveGuidanceBox, rect r: CGRect, color: Color) -> some View {
+        let tagAbove = r.minY > 76
+        let tagText = [box.label, box.positionLabel, box.distanceText].compactMap { $0 }.joined(separator: " · ")
 
-    var body: some View {
-        let color = Severity(riskScore: box.riskScore).color
-        // Put the tag above the box; tuck it inside when the box reaches the screen top.
-        let tagAbove = frame.minY > 44
+        ZStack(alignment: .topLeading) {
+            Canvas { ctx, _ in
+                let arm = min(22.0, min(r.width, r.height) * 0.35)
+                var p = Path()
+                p.move(to: CGPoint(x: r.minX, y: r.minY + arm))
+                p.addLine(to: CGPoint(x: r.minX, y: r.minY))
+                p.addLine(to: CGPoint(x: r.minX + arm, y: r.minY))
 
-        RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .strokeBorder(color, lineWidth: 4)
-            .frame(width: frame.width, height: frame.height)
-            .overlay(alignment: .topLeading) {
-                Text([box.label, box.positionLabel, box.distanceText].compactMap { $0 }.joined(separator: " · "))
-                    .font(.footnote.bold())
-                    .foregroundStyle(Color.black)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(color, in: Capsule())
-                    .fixedSize()
-                    .alignmentGuide(.top) { tagAbove ? $0[.bottom] + 6 : -8 }
-                    .alignmentGuide(.leading) { _ in -6 }
+                p.move(to: CGPoint(x: r.maxX - arm, y: r.minY))
+                p.addLine(to: CGPoint(x: r.maxX, y: r.minY))
+                p.addLine(to: CGPoint(x: r.maxX, y: r.minY + arm))
+
+                p.move(to: CGPoint(x: r.minX, y: r.maxY - arm))
+                p.addLine(to: CGPoint(x: r.minX, y: r.maxY))
+                p.addLine(to: CGPoint(x: r.minX + arm, y: r.maxY))
+
+                p.move(to: CGPoint(x: r.maxX - arm, y: r.maxY))
+                p.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
+                p.addLine(to: CGPoint(x: r.maxX, y: r.maxY - arm))
+
+                ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: 4.5, lineCap: .square))
             }
-            .offset(x: frame.minX, y: frame.minY)
+
+            Text(tagText)
+                .font(.caption.weight(.black))
+                .foregroundStyle(Color.black)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(color, ignoresSafeAreaEdges: [])
+                .fixedSize()
+                .offset(x: max(8, r.minX), y: tagAbove ? r.minY - 26 : r.minY + 6)
+        }
     }
 }
 
-// MARK: - Previews
-#Preview("안내 카드") {
-    VStack(spacing: 16) {
-        GuidanceCard(message: "왼쪽에 벤치가 있어요.", severity: .calm)
-        GuidanceCard(message: "정면에 기둥이 있어요. 천천히 이동해 주세요.", severity: .warning)
-        GuidanceCard(message: "잠시 멈춰 주세요. 정면에 차량이 가까워요.", severity: .danger)
-        OcrCard(text: "비상구는 왼쪽에 있습니다", onRepeat: {})
-    }
-    .padding()
-    .background(Color.gray)
-    .preferredColorScheme(.dark)
-}
-
-#Preview("모드 전환") {
-    @Previewable @State var mode: AppMode = .live
-    ModeSwitcher(selected: $mode) { _ in }
-        .padding()
-        .background(Color.gray)
-        .preferredColorScheme(.dark)
+// MARK: - Preview
+#Preview("길눈 고대비 UI") {
+    ContentView()
 }
