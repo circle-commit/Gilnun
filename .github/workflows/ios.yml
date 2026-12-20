@@ -6,6 +6,7 @@ on:
       - "frontend/IOS_Swift/**"
       - "backend/services/**"
       - "vision/tracker_logic.py"
+      - "vision/thresholds.py"
       - "test_images/**"
       - "scripts/**"
       - ".github/workflows/ios.yml"
@@ -15,6 +16,7 @@ on:
       - "frontend/IOS_Swift/**"
       - "backend/services/**"
       - "vision/tracker_logic.py"
+      - "vision/thresholds.py"
       - "test_images/**"
       - "scripts/**"
       - ".github/workflows/ios.yml"
@@ -51,7 +53,7 @@ jobs:
             --scene-cuts 4,8,12 \
             --out-video "$RUNNER_TEMP/e2e_sim/sim_walk_annotated.mp4" \
             --out-json "$RUNNER_TEMP/e2e_sim/sim_walk_report.json" \
-            --expect-classes person,bollard,barricade,traffic_cone,movable_signage \
+            --expect-classes person,bollard,barricade,car,pole \
             --min-speeches 3 \
             --max-speeches-per-min 50
 

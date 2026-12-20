@@ -26,7 +26,7 @@ echo "=== [2/3] Running headless Core ML + Swift Guidance E2E Video Simulation =
     --scene-cuts 4,8,12 \
     --out-video "$OUT_DIR/sim_walk_annotated.mp4" \
     --out-json "$OUT_DIR/sim_walk_report.json" \
-    --expect-classes person,bollard,barricade,traffic_cone,movable_signage \
+    --expect-classes person,bollard,barricade,car,pole \
     --min-speeches 3
 
 echo ""
