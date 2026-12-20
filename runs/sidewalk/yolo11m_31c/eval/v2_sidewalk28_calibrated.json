@@ -1,0 +1,137 @@
+{
+  "weights": "runs/sidewalk/yolo11m_31c/weights/best.pt",
+  "split": "test",
+  "images": 199,
+  "conf": "per_class",
+  "min_area": 0.01,
+  "imgsz": 640,
+  "classes": {
+    "bench": {
+      "threshold": 0.25,
+      "labels": 0,
+      "tp": 0,
+      "fp": 1,
+      "recall": null,
+      "precision": 0.0
+    },
+    "bicycle": {
+      "threshold": 0.28,
+      "labels": 4,
+      "tp": 4,
+      "fp": 2,
+      "recall": 1.0,
+      "precision": 0.6666666666666666
+    },
+    "bollard": {
+      "threshold": 0.3,
+      "labels": 3,
+      "tp": 3,
+      "fp": 1,
+      "recall": 1.0,
+      "precision": 0.75
+    },
+    "car": {
+      "threshold": 0.35,
+      "labels": 1,
+      "tp": 0,
+      "fp": 4,
+      "recall": 0.0,
+      "precision": 0.0
+    },
+    "chair": {
+      "threshold": 0.42,
+      "labels": 1,
+      "tp": 1,
+      "fp": 0,
+      "recall": 1.0,
+      "precision": 1.0
+    },
+    "motorcycle": {
+      "threshold": 0.25,
+      "labels": 3,
+      "tp": 3,
+      "fp": 0,
+      "recall": 1.0,
+      "precision": 1.0
+    },
+    "movable_signage": {
+      "threshold": 0.55,
+      "labels": 8,
+      "tp": 8,
+      "fp": 1,
+      "recall": 1.0,
+      "precision": 0.8888888888888888
+    },
+    "person": {
+      "threshold": 0.42,
+      "labels": 25,
+      "tp": 23,
+      "fp": 5,
+      "recall": 0.92,
+      "precision": 0.8214285714285714
+    },
+    "pole": {
+      "threshold": 0.45,
+      "labels": 69,
+      "tp": 65,
+      "fp": 40,
+      "recall": 0.9420289855072463,
+      "precision": 0.6190476190476191
+    },
+    "potted_plant": {
+      "threshold": 0.3,
+      "labels": 0,
+      "tp": 0,
+      "fp": 2,
+      "recall": null,
+      "precision": 0.0
+    },
+    "stop": {
+      "threshold": 0.3,
+      "labels": 13,
+      "tp": 13,
+      "fp": 0,
+      "recall": 1.0,
+      "precision": 1.0
+    },
+    "traffic_light_controller": {
+      "threshold": 0.3,
+      "labels": 2,
+      "tp": 2,
+      "fp": 0,
+      "recall": 1.0,
+      "precision": 1.0
+    },
+    "traffic_sign": {
+      "threshold": 0.3,
+      "labels": 2,
+      "tp": 2,
+      "fp": 1,
+      "recall": 1.0,
+      "precision": 0.6666666666666666
+    },
+    "tree_trunk": {
+      "threshold": 0.48,
+      "labels": 23,
+      "tp": 17,
+      "fp": 13,
+      "recall": 0.7391304347826086,
+      "precision": 0.5666666666666667
+    },
+    "truck": {
+      "threshold": 0.25,
+      "labels": 2,
+      "tp": 2,
+      "fp": 0,
+      "recall": 1.0,
+      "precision": 1.0
+    }
+  },
+  "overall": {
+    "labels": 156,
+    "tp": 143,
+    "fp": 70,
+    "recall": 0.9166666666666666,
+    "precision": 0.6713615023474179
+  }
+}

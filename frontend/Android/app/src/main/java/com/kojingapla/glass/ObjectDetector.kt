@@ -19,14 +19,11 @@ import kotlin.math.min
  * Pure Kotlin plus ONNX Runtime, so the JVM tests run the same code. Not thread-safe.
  */
 class ObjectDetector(modelBytes: ByteArray, threads: Int = 4) : AutoCloseable {
-    /**
-     * Same as iOS: lower than the backend's 0.35, because for safety recall matters more
-     * than precision, and low-confidence objects still need two consecutive frames before
-     * they are announced (`GuidanceEventTracker`).
-     */
-    val confidenceThreshold = 0.25
+    val confidenceThreshold = DEFAULT_CONFIDENCE_THRESHOLD
     val iouThreshold = 0.5
     val maxDetections = 20
+
+    fun minimumConfidence(label: String): Double = Companion.minimumConfidence(label)
 
     val labels: List<String>
     private val environment = OrtEnvironment.getEnvironment()
@@ -126,7 +123,8 @@ class ObjectDetector(modelBytes: ByteArray, threads: Int = 4) : AutoCloseable {
                     bestClass = classIndex
                 }
             }
-            if (bestScore < confidenceThreshold) continue
+            val label = labels[bestClass]
+            if (bestScore < minimumConfidence(label)) continue
 
             val centerX = prediction[0, anchor].toDouble()
             val centerY = prediction[1, anchor].toDouble()
@@ -215,7 +213,49 @@ class ObjectDetector(modelBytes: ByteArray, threads: Int = 4) : AutoCloseable {
 
     companion object {
         const val MODEL_ASSET = "sidewalk_detector.onnx"
+        const val DEFAULT_CONFIDENCE_THRESHOLD = 0.25
         private const val PAD_VALUE = 114f / 255f
+
+        /**
+         * Per-class confidence thresholds calibrated on 4,938 held-out walking frames
+         * (keep in sync with `vision/thresholds.py` and iOS `ObjectDetector.swift`).
+         */
+        val CLASS_CONFIDENCE_THRESHOLDS: Map<String, Double> = mapOf(
+            "person" to 0.42,
+            "car" to 0.35,
+            "truck" to 0.25,
+            "bus" to 0.25,
+            "bicycle" to 0.28,
+            "motorcycle" to 0.25,
+            "scooter" to 0.35,
+            "wheelchair" to 0.25,
+            "stroller" to 0.25,
+            "traffic_light" to 0.30,
+            "traffic_sign" to 0.30,
+            "pole" to 0.45,
+            "bollard" to 0.30,
+            "bench" to 0.25,
+            "tree_trunk" to 0.48,
+            "movable_signage" to 0.55,
+            "potted_plant" to 0.30,
+            "parking_meter" to 0.30,
+            "stop" to 0.30,
+            "table" to 0.42,
+            "barricade" to 0.30,
+            "chair" to 0.42,
+            "fire_hydrant" to 0.25,
+            "kiosk" to 0.30,
+            "carrier" to 0.42,
+            "dog" to 0.25,
+            "traffic_light_controller" to 0.30,
+            "power_controller" to 0.30,
+            "traffic_cone" to 0.32,
+            "trash" to 0.42,
+            "trash_bin" to 0.22
+        )
+
+        fun minimumConfidence(label: String): Double =
+            CLASS_CONFIDENCE_THRESHOLDS[label] ?: DEFAULT_CONFIDENCE_THRESHOLD
 
         /** Reads class names from the export metadata, e.g. "{0: 'person', 1: 'car', ...}". */
         fun classNames(names: String): List<String> =

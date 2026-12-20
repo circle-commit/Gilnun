@@ -33,6 +33,12 @@ import yaml
 from ultralytics import YOLO
 
 from vision.device import default_device
+from vision.thresholds import (
+    CLASS_CONFIDENCE_THRESHOLDS,
+    DEFAULT_CONFIDENCE_THRESHOLD,
+    NMS_CONFIDENCE_THRESHOLD,
+    minimum_confidence,
+)
 
 
 DEFAULT_DATA = Path("datasets/yolo_sidewalk/data.yaml")
@@ -41,7 +47,7 @@ DEFAULT_WEIGHTS = Path("runs/sidewalk/yolo11m_31c/weights/best.pt")
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
 
 # Same settings as frontend/IOS_Swift/Gilnun/ObjectDetector.swift and SceneAnalyzer.swift.
-APP_CONFIDENCE = 0.25
+APP_CONFIDENCE = DEFAULT_CONFIDENCE_THRESHOLD
 APP_NMS_IOU = 0.5
 APP_MAX_DETECTIONS = 20
 APP_MIN_AREA = 0.01
@@ -53,7 +59,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--weights", type=Path, default=DEFAULT_WEIGHTS, help="Checkpoint to evaluate (.pt).")
     parser.add_argument("--data", type=Path, default=DEFAULT_DATA, help="YOLO data.yaml.")
     parser.add_argument("--split", default="test", help="Split in data.yaml to evaluate.")
-    parser.add_argument("--conf", type=float, default=APP_CONFIDENCE, help="Confidence threshold.")
+    parser.add_argument(
+        "--conf",
+        type=float,
+        default=None,
+        help="Uniform confidence override (omit to use the app's calibrated per-class thresholds).",
+    )
     parser.add_argument("--min-area", type=float, default=APP_MIN_AREA, help="Smallest box, as a fraction of the view.")
     parser.add_argument("--imgsz", type=int, default=APP_IMAGE_SIZE, help="Model input size (long side).")
     parser.add_argument("--match-iou", type=float, default=0.5, help="IoU needed for a detection to match a label.")
@@ -208,19 +219,26 @@ def main() -> None:
         cut_off = [(unify(cls), box) for cls, box in cut_off]
         ignored = ignored_in_view(val_dir, image_path.stem, width, height, rect)
 
+        predict_conf = args.conf if args.conf is not None else NMS_CONFIDENCE_THRESHOLD
+        predict_max_det = APP_MAX_DETECTIONS if args.conf is not None else 100
         result = model.predict(
             view,
             imgsz=args.imgsz,
-            conf=args.conf,
+            conf=predict_conf,
             iou=APP_NMS_IOU,
-            max_det=APP_MAX_DETECTIONS,
+            max_det=predict_max_det,
             device=device,
             verbose=False,
         )[0]
-        detections = [
-            (unify(model_to_data[int(cls)]), float(score), tuple(float(v) for v in xyxy))
+        raw_hits = [
+            (int(cls), float(score), tuple(float(v) for v in xyxy))
             for cls, score, xyxy in zip(result.boxes.cls, result.boxes.conf, result.boxes.xyxy.tolist())
-            if model_to_data.get(int(cls)) in scored and area(tuple(xyxy)) / view_area >= args.min_area
+            if args.conf is not None or float(score) >= minimum_confidence(model.names[int(cls)])
+        ][:APP_MAX_DETECTIONS]
+        detections = [
+            (unify(model_to_data[cls_id]), score, xyxy)
+            for cls_id, score, xyxy in raw_hits
+            if model_to_data.get(cls_id) in scored and area(xyxy) / view_area >= args.min_area
         ]
 
         # Greedy matching per class, most confident detections first.
@@ -244,7 +262,8 @@ def main() -> None:
         "weights": str(args.weights),
         "split": args.split,
         "images": len(images),
-        "conf": args.conf,
+        "conf": args.conf if args.conf is not None else "per_class",
+        "class_thresholds": None if args.conf is not None else CLASS_CONFIDENCE_THRESHOLDS,
         "min_area": args.min_area,
         "imgsz": args.imgsz,
         "classes": {},

@@ -30,8 +30,13 @@ nonisolated enum GuidanceRules {
     static let mediumRiskLabels: Set<String> = ["person", "wheelchair", "stroller", "carrier", "dog"]
     static let lowerRiskLabels: Set<String> = ["bench", "potted_plant", "traffic_sign", "traffic_light"]
     static let immediateSpeechLabels = highestRiskLabels.union(["motorcycle", "scooter"])
-    static let lowConfidenceSpeechLabels = highestRiskLabels.union(highRiskLabels).union(["wheelchair", "stroller"])
-    static let noisySpeechLabels: Set<String> = ["pole", "tree_trunk", "traffic_sign", "traffic_light", "movable_signage"]
+    static let lowConfidenceSpeechLabels = highestRiskLabels
+        .union(highRiskLabels)
+        .union(["wheelchair", "stroller", "bollard", "barricade", "traffic_cone", "trash_bin"])
+    static let noisySpeechLabels: Set<String> = [
+        "pole", "tree_trunk", "traffic_sign", "traffic_light", "movable_signage",
+        "trash", "chair", "table", "carrier",
+    ]
     /// Fixed objects without a risk set of their own. "stop" is a bus stop.
     static let otherObstacleLabels: Set<String> = [
         "parking_meter", "stop", "table", "chair", "kiosk", "traffic_light_controller", "power_controller",
@@ -1128,7 +1133,7 @@ nonisolated final class GuidanceEventTracker {
         let confidence = max(0, min(1, detection.confidence))
 
         if GuidanceRules.lowConfidenceSpeechLabels.contains(detection.label) {
-            return confidence >= 0.25
+            return confidence >= 0.22
         }
         if GuidanceRules.noisySpeechLabels.contains(detection.label) {
             return confidence >= 0.55

@@ -19,14 +19,19 @@ import cv2
 import numpy as np
 from ultralytics import YOLO
 
+import sys
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from vision.thresholds import NMS_CONFIDENCE_THRESHOLD, minimum_confidence  # noqa: E402
+
 WEIGHTS = REPO_ROOT / "runs/sidewalk/yolo11m_31c/weights/best.pt"
 IMAGES_DIR = REPO_ROOT / "test_images"
 OUTPUT = Path(__file__).resolve().parent / "detector_golden.json"
 
-# Same thresholds the app passes to the Core ML NMS pipeline.
-CONFIDENCE_THRESHOLD = 0.25
+# Same thresholds the app passes to the Core ML / ONNX pipelines.
 IOU_THRESHOLD = 0.5
 MAX_DETECTIONS = 20
 
@@ -57,9 +62,9 @@ def main() -> None:
         result = model.predict(
             source=crop,
             imgsz=640,
-            conf=CONFIDENCE_THRESHOLD,
+            conf=NMS_CONFIDENCE_THRESHOLD,
             iou=IOU_THRESHOLD,
-            max_det=MAX_DETECTIONS,
+            max_det=100,
             device="cpu",
             verbose=False,
         )[0]
@@ -71,7 +76,8 @@ def main() -> None:
                 "bbox": [round(float(value), 2) for value in box.xyxy[0].tolist()],
             }
             for box in result.boxes
-        ]
+            if float(box.conf[0].item()) >= minimum_confidence(result.names[int(box.cls[0].item())])
+        ][:MAX_DETECTIONS]
         cases.append(
             {
                 "image": str(image_path.relative_to(REPO_ROOT)),

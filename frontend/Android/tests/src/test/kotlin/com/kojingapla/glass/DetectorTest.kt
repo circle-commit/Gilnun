@@ -30,8 +30,6 @@ class DetectorTest {
         var slowest = 0L
 
         ObjectDetector(File(modelPath).readBytes()).use { detector ->
-            // Objects this close to the threshold may legitimately flip between runtimes.
-            val borderline = detector.confidenceThreshold + 0.05
             for (index in 0 until golden.length()) {
                 val case = golden.getJSONObject(index)
                 val name = case.getString("image")
@@ -53,6 +51,7 @@ class DetectorTest {
                     val referenceBox = box(reference.getJSONArray("bbox"))
                     val label = reference.getString("label")
                     val confidence = reference.getDouble("confidence")
+                    val borderline = detector.minimumConfidence(label) + 0.05
                     val best = detections.indices
                         .filter { it !in used && detections[it].label == label }
                         .maxByOrNull { detections[it].bbox.intersectionOverUnion(referenceBox) }
@@ -68,6 +67,7 @@ class DetectorTest {
                     }
                 }
                 for (index2 in detections.indices) {
+                    val borderline = detector.minimumConfidence(detections[index2].label) + 0.05
                     if (index2 !in used && detections[index2].confidence >= borderline) {
                         failures.add("$name: unexpected ${detections[index2].label} (${detections[index2].confidence})")
                     }
@@ -87,6 +87,10 @@ class DetectorTest {
     fun classNamesFromMetadata() {
         val names = ObjectDetector.classNames("{0: 'person', 2: 'bus', 1: 'car'}")
         assertTrue(names == listOf("person", "car", "bus"), "names are ordered by index: $names")
+        assertTrue(ObjectDetector.minimumConfidence("trash_bin") == 0.22)
+        assertTrue(ObjectDetector.minimumConfidence("pole") == 0.45)
+        assertTrue(ObjectDetector.minimumConfidence("movable_signage") == 0.55)
+        assertTrue(ObjectDetector.minimumConfidence("unknown_future_class") == ObjectDetector.DEFAULT_CONFIDENCE_THRESHOLD)
     }
 
     private fun box(values: JSONArray) = BoundingBox(values.getDouble(0), values.getDouble(1), values.getDouble(2), values.getDouble(3))

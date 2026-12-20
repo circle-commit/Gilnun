@@ -30,6 +30,11 @@ func runDetectorTests(modelURL: URL, goldenURL: URL, repoRoot: URL) {
         return
     }
 
+    expect(ObjectDetector.minimumConfidence(for: "trash_bin") == 0.22, "trash_bin uses calibrated 0.22 floor")
+    expect(ObjectDetector.minimumConfidence(for: "pole") == 0.45, "pole uses calibrated 0.45 floor")
+    expect(ObjectDetector.minimumConfidence(for: "movable_signage") == 0.55, "movable_signage uses calibrated 0.55 floor")
+    expect(ObjectDetector.minimumConfidence(for: "unknown_future_class") == ObjectDetector.defaultConfidenceThreshold, "unknown labels fall back to default 0.25")
+
     let context = CIContext()
     let paths: [(name: String, maxConfidenceGap: Double, prepare: (CIImage) -> CIImage?)] = [
         // Core ML FP16 (ANE on device vs CPU/GPU on CI runners) + CIImage bilinear resize vs FP32 PyTorch + OpenCV.
@@ -64,7 +69,7 @@ func runDetectorTests(modelURL: URL, goldenURL: URL, repoRoot: URL) {
 
             do {
                 let detections = try detector.detect(in: frame)
-                stats.compare(detections, with: testCase.detections, threshold: detector.confidenceThreshold, name: "\(path.name) \(testCase.image)")
+                stats.compare(detections, with: testCase.detections, detector: detector, name: "\(path.name) \(testCase.image)")
             } catch {
                 expect(false, "\(path.name) \(testCase.image): detection failed: \(error)")
             }
@@ -88,13 +93,12 @@ private struct MatchStats {
     var largestConfidenceGap = 0.0
     var smallestIoU = 1.0
 
-    mutating func compare(_ detections: [RawDetection], with golden: [GoldenDetection], threshold: Double, name: String) {
-        // Objects this close to the threshold may legitimately flip between runtimes.
-        let borderline = threshold + 0.05
+    mutating func compare(_ detections: [RawDetection], with golden: [GoldenDetection], detector: ObjectDetector, name: String) {
         var used = Set<Int>()
 
         for reference in golden {
             expected += 1
+            let borderline = detector.minimumConfidence(for: reference.label) + 0.05
             let referenceBox = BoundingBox(x1: reference.bbox[0], y1: reference.bbox[1], x2: reference.bbox[2], y2: reference.bbox[3])
             let iou = { (index: Int) in detections[index].bbox.intersectionOverUnion(with: referenceBox) }
             let best = detections.indices
@@ -112,6 +116,7 @@ private struct MatchStats {
         }
 
         for index in detections.indices where !used.contains(index) {
+            let borderline = detector.minimumConfidence(for: detections[index].label) + 0.05
             expect(detections[index].confidence < borderline, "\(name): unexpected \(detections[index].label) (\(detections[index].confidence))")
         }
     }

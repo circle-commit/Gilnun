@@ -38,8 +38,12 @@ object GuidanceRules {
     val mediumRiskLabels = setOf("person", "wheelchair", "stroller", "carrier", "dog")
     val lowerRiskLabels = setOf("bench", "potted_plant", "traffic_sign", "traffic_light")
     val immediateSpeechLabels = highestRiskLabels + setOf("motorcycle", "scooter")
-    val lowConfidenceSpeechLabels = highestRiskLabels + highRiskLabels + setOf("wheelchair", "stroller")
-    val noisySpeechLabels = setOf("pole", "tree_trunk", "traffic_sign", "traffic_light", "movable_signage")
+    val lowConfidenceSpeechLabels = highestRiskLabels + highRiskLabels +
+        setOf("wheelchair", "stroller", "bollard", "barricade", "traffic_cone", "trash_bin")
+    val noisySpeechLabels = setOf(
+        "pole", "tree_trunk", "traffic_sign", "traffic_light", "movable_signage",
+        "trash", "chair", "table", "carrier"
+    )
 
     /** Fixed objects without a risk set of their own. "stop" is a bus stop. */
     val otherObstacleLabels = setOf(
@@ -629,7 +633,7 @@ class GuidanceEventTracker(
     private fun passesSpeechConfidence(detection: SceneDetection): Boolean {
         val confidence = max(0.0, min(1.0, detection.confidence))
         return when (detection.label) {
-            in GuidanceRules.lowConfidenceSpeechLabels -> confidence >= 0.25
+            in GuidanceRules.lowConfidenceSpeechLabels -> confidence >= 0.22
             in GuidanceRules.noisySpeechLabels -> confidence >= 0.55
             else -> confidence >= 0.35
         }

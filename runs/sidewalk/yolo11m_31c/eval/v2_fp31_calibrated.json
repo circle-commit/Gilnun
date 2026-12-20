@@ -1,0 +1,169 @@
+{
+  "weights": "runs/sidewalk/yolo11m_31c/weights/best.pt",
+  "split": "fp_test",
+  "images": 4739,
+  "conf": "per_class",
+  "min_area": 0.01,
+  "imgsz": 640,
+  "classes": {
+    "barricade": {
+      "threshold": 0.3,
+      "labels": 81,
+      "tp": 74,
+      "fp": 39,
+      "recall": 0.9135802469135802,
+      "precision": 0.6548672566371682
+    },
+    "bench": {
+      "threshold": 0.25,
+      "labels": 30,
+      "tp": 17,
+      "fp": 20,
+      "recall": 0.5666666666666667,
+      "precision": 0.4594594594594595
+    },
+    "bicycle": {
+      "threshold": 0.28,
+      "labels": 54,
+      "tp": 38,
+      "fp": 13,
+      "recall": 0.7037037037037037,
+      "precision": 0.7450980392156863
+    },
+    "bollard": {
+      "threshold": 0.3,
+      "labels": 237,
+      "tp": 214,
+      "fp": 121,
+      "recall": 0.9029535864978903,
+      "precision": 0.6388059701492538
+    },
+    "car": {
+      "threshold": 0.35,
+      "labels": 2415,
+      "tp": 2289,
+      "fp": 997,
+      "recall": 0.9478260869565217,
+      "precision": 0.6965916007303713
+    },
+    "carrier": {
+      "threshold": 0.42,
+      "labels": 0,
+      "tp": 0,
+      "fp": 30,
+      "recall": null,
+      "precision": 0.0
+    },
+    "chair": {
+      "threshold": 0.42,
+      "labels": 21,
+      "tp": 9,
+      "fp": 14,
+      "recall": 0.42857142857142855,
+      "precision": 0.391304347826087
+    },
+    "motorcycle": {
+      "threshold": 0.25,
+      "labels": 339,
+      "tp": 315,
+      "fp": 51,
+      "recall": 0.9292035398230089,
+      "precision": 0.860655737704918
+    },
+    "movable_signage": {
+      "threshold": 0.55,
+      "labels": 114,
+      "tp": 99,
+      "fp": 99,
+      "recall": 0.868421052631579,
+      "precision": 0.5
+    },
+    "person": {
+      "threshold": 0.42,
+      "labels": 547,
+      "tp": 506,
+      "fp": 95,
+      "recall": 0.9250457038391224,
+      "precision": 0.8419301164725458
+    },
+    "pole": {
+      "threshold": 0.45,
+      "labels": 942,
+      "tp": 873,
+      "fp": 1005,
+      "recall": 0.9267515923566879,
+      "precision": 0.46485623003194887
+    },
+    "potted_plant": {
+      "threshold": 0.3,
+      "labels": 129,
+      "tp": 102,
+      "fp": 61,
+      "recall": 0.7906976744186046,
+      "precision": 0.6257668711656442
+    },
+    "scooter": {
+      "threshold": 0.35,
+      "labels": 22,
+      "tp": 19,
+      "fp": 1,
+      "recall": 0.8636363636363636,
+      "precision": 0.95
+    },
+    "stop": {
+      "threshold": 0.3,
+      "labels": 38,
+      "tp": 31,
+      "fp": 17,
+      "recall": 0.8157894736842105,
+      "precision": 0.6458333333333334
+    },
+    "table": {
+      "threshold": 0.42,
+      "labels": 2,
+      "tp": 0,
+      "fp": 13,
+      "recall": 0.0,
+      "precision": 0.0
+    },
+    "traffic_cone": {
+      "threshold": 0.32,
+      "labels": 114,
+      "tp": 51,
+      "fp": 19,
+      "recall": 0.4473684210526316,
+      "precision": 0.7285714285714285
+    },
+    "trash": {
+      "threshold": 0.42,
+      "labels": 50,
+      "tp": 20,
+      "fp": 34,
+      "recall": 0.4,
+      "precision": 0.37037037037037035
+    },
+    "trash_bin": {
+      "threshold": 0.22,
+      "labels": 50,
+      "tp": 33,
+      "fp": 13,
+      "recall": 0.66,
+      "precision": 0.717391304347826
+    },
+    "tree_trunk": {
+      "threshold": 0.48,
+      "labels": 143,
+      "tp": 122,
+      "fp": 62,
+      "recall": 0.8531468531468531,
+      "precision": 0.6630434782608695
+    }
+  },
+  "overall": {
+    "labels": 5328,
+    "tp": 4812,
+    "fp": 2704,
+    "recall": 0.9031531531531531,
+    "precision": 0.640234167110165
+  }
+}

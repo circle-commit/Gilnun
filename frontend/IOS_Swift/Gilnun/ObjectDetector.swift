@@ -16,11 +16,59 @@ nonisolated final class ObjectDetector {
     }
 
     static let modelName = "SidewalkDetector"
+    static let defaultConfidenceThreshold = 0.25
 
-    /// Lower than the backend's 0.35: for safety, recall matters more than precision, the
-    /// validation F1 peaks near 0.23, and low-confidence objects still need two consecutive
-    /// frames before they are announced (`GuidanceEventTracker`).
-    let confidenceThreshold = 0.25
+    /// Per-class confidence thresholds calibrated on 4,938 held-out walking frames using
+    /// safety-weighted F_beta objectives (keep in sync with `vision/thresholds.py` and Android
+    /// `ObjectDetector.kt`).
+    static let classConfidenceThresholds: [String: Double] = [
+        "person": 0.42,
+        "car": 0.35,
+        "truck": 0.25,
+        "bus": 0.25,
+        "bicycle": 0.28,
+        "motorcycle": 0.25,
+        "scooter": 0.35,
+        "wheelchair": 0.25,
+        "stroller": 0.25,
+        "traffic_light": 0.30,
+        "traffic_sign": 0.30,
+        "pole": 0.45,
+        "bollard": 0.30,
+        "bench": 0.25,
+        "tree_trunk": 0.48,
+        "movable_signage": 0.55,
+        "potted_plant": 0.30,
+        "parking_meter": 0.30,
+        "stop": 0.30,
+        "table": 0.42,
+        "barricade": 0.30,
+        "chair": 0.42,
+        "fire_hydrant": 0.25,
+        "kiosk": 0.30,
+        "carrier": 0.42,
+        "dog": 0.25,
+        "traffic_light_controller": 0.30,
+        "power_controller": 0.30,
+        "traffic_cone": 0.32,
+        "trash": 0.42,
+        "trash_bin": 0.22,
+    ]
+
+    static let nmsConfidenceThreshold: Double = min(
+        defaultConfidenceThreshold,
+        classConfidenceThresholds.values.min() ?? defaultConfidenceThreshold
+    )
+
+    static func minimumConfidence(for label: String) -> Double {
+        classConfidenceThresholds[label] ?? defaultConfidenceThreshold
+    }
+
+    func minimumConfidence(for label: String) -> Double {
+        Self.minimumConfidence(for: label)
+    }
+
+    let confidenceThreshold = ObjectDetector.defaultConfidenceThreshold
     let iouThreshold = 0.5
     let maxDetections = 20
 
@@ -85,7 +133,7 @@ nonisolated final class ObjectDetector {
         let input = try MLDictionaryFeatureProvider(dictionary: [
             "image": MLFeatureValue(pixelBuffer: buffer),
             "iouThreshold": MLFeatureValue(double: iouThreshold),
-            "confidenceThreshold": MLFeatureValue(double: confidenceThreshold),
+            "confidenceThreshold": MLFeatureValue(double: Self.nmsConfidenceThreshold),
         ])
         let output = try model.prediction(from: input)
         guard let confidences = output.featureValue(for: "confidence")?.multiArrayValue,
@@ -112,7 +160,8 @@ nonisolated final class ObjectDetector {
                     bestClass = column
                 }
             }
-            guard bestScore >= confidenceThreshold else { continue }
+            let label = labels[bestClass]
+            guard bestScore >= minimumConfidence(for: label) else { continue }
 
             let centerX = coordinates[[row, 0] as [NSNumber]].doubleValue * modelWidth
             let centerY = coordinates[[row, 1] as [NSNumber]].doubleValue * modelHeight
@@ -125,7 +174,7 @@ nonisolated final class ObjectDetector {
                 x2: clamp((centerX + width / 2 - padX) / gain, upperBound: frameWidth),
                 y2: clamp((centerY + height / 2 - padY) / gain, upperBound: frameHeight)
             )
-            detections.append(RawDetection(label: labels[bestClass], confidence: bestScore, bbox: bbox))
+            detections.append(RawDetection(label: label, confidence: bestScore, bbox: bbox))
         }
 
         return Array(stableSorted(detections) { $0.confidence > $1.confidence }.prefix(maxDetections))

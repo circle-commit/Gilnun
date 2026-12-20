@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 from ultralytics import YOLO
 
+from vision.thresholds import NMS_CONFIDENCE_THRESHOLD, minimum_confidence
 from vision.tracker_logic import ApproachTracker, Detection
 
 
@@ -43,7 +44,7 @@ class SidewalkYoloDetector:
         weights_path: str | Path = DEFAULT_WEIGHTS,
         *,
         imgsz: int = 416,
-        conf: float = 0.35,
+        conf: float | None = None,
         iou: float = 0.5,
         max_det: int = 20,
     ) -> None:
@@ -70,12 +71,14 @@ class SidewalkYoloDetector:
     def predict_array(self, image_bgr: np.ndarray) -> list[Prediction]:
         """Run inference on an OpenCV BGR image."""
 
+        query_conf = self.conf if self.conf is not None else NMS_CONFIDENCE_THRESHOLD
+        query_max_det = self.max_det if self.conf is not None else max(100, self.max_det)
         results = self.model.predict(
             source=image_bgr,
             imgsz=self.imgsz,
-            conf=self.conf,
+            conf=query_conf,
             iou=self.iou,
-            max_det=self.max_det,
+            max_det=query_max_det,
             device="cpu",
             half=False,
             verbose=False,
@@ -120,15 +123,20 @@ class SidewalkYoloDetector:
 
         for box in result.boxes:
             class_id = int(box.cls[0].item())
+            label = str(names[class_id])
             confidence = float(box.conf[0].item())
+            if self.conf is None and confidence < minimum_confidence(label):
+                continue
             x1, y1, x2, y2 = box.xyxy[0].tolist()
             predictions.append(
                 Prediction(
-                    label=str(names[class_id]),
+                    label=label,
                     confidence=round(confidence, 4),
                     bbox_xyxy=(float(x1), float(y1), float(x2), float(y2)),
                 )
             )
+            if len(predictions) >= self.max_det:
+                break
         return predictions
 
 

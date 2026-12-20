@@ -11,6 +11,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.append(str(_REPO_ROOT))
 
+from vision.thresholds import NMS_CONFIDENCE_THRESHOLD, minimum_confidence
 from vision.tracker_logic import ApproachTracker, Detection
 
 _DEFAULT_MODEL_PATH = (
@@ -214,10 +215,11 @@ def _parse_yolo_result(result: Any, frame_width: int, frame_height: int) -> list
 
         if _area_ratio_from_bbox(bbox_xyxy, frame_width, frame_height) < 0.01:
             continue
+        label = str(names[class_id])
         detections.append(
             {
-                "label": str(names[class_id]),
-                "korean_label": KOREAN_LABELS.get(str(names[class_id]), str(names[class_id])),
+                "label": label,
+                "korean_label": KOREAN_LABELS.get(label, label),
                 "confidence": round(confidence, 4),
                 "bbox_xyxy": [round(value, 2) for value in bbox_xyxy],
                 "position": _position_from_bbox(bbox_xyxy, frame_width),
@@ -258,6 +260,9 @@ def _mark_approaching_objects(
             if result.alert.crossing:
                 detection["crossing"] = True
 
+            if len(detections) >= 20:
+                break
+
     return detections
 
 
@@ -272,9 +277,9 @@ def detect_objects(image: bytes | bytearray | memoryview | Any) -> list[dict]:
         results = model.predict(
             source=image_bgr,
             imgsz=416,
-            conf=0.35,
+            conf=NMS_CONFIDENCE_THRESHOLD,
             iou=0.5,
-            max_det=20,
+            max_det=100,
             device="cpu",
             half=False,
             verbose=False,
@@ -283,7 +288,10 @@ def detect_objects(image: bytes | bytearray | memoryview | Any) -> list[dict]:
     if not results:
         return []
 
-    detections = _parse_yolo_result(results[0], int(frame_width), int(frame_height))
+    raw_detections = _parse_yolo_result(results[0], int(frame_width), int(frame_height))
+    detections = [
+        d for d in raw_detections if float(d["confidence"]) >= minimum_confidence(str(d["label"]))
+    ][:20]
     return _mark_approaching_objects(detections, int(frame_width), int(frame_height))
 
 

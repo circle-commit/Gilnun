@@ -21,8 +21,22 @@ MEDIUM_HIGH_RISK_LABELS = {
 MEDIUM_RISK_LABELS = {"person", "wheelchair", "stroller", "carrier", "dog"}
 LOWER_RISK_LABELS = {"bench", "potted_plant", "traffic_sign", "traffic_light"}
 IMMEDIATE_SPEECH_LABELS = HIGHEST_RISK_LABELS | {"motorcycle", "scooter"}
-LOW_CONFIDENCE_SPEECH_LABELS = HIGHEST_RISK_LABELS | HIGH_RISK_LABELS | {"wheelchair", "stroller"}
-NOISY_SPEECH_LABELS = {"pole", "tree_trunk", "traffic_sign", "traffic_light", "movable_signage"}
+LOW_CONFIDENCE_SPEECH_LABELS = (
+    HIGHEST_RISK_LABELS
+    | HIGH_RISK_LABELS
+    | {"wheelchair", "stroller", "bollard", "barricade", "traffic_cone", "trash_bin"}
+)
+NOISY_SPEECH_LABELS = {
+    "pole",
+    "tree_trunk",
+    "traffic_sign",
+    "traffic_light",
+    "movable_signage",
+    "trash",
+    "chair",
+    "table",
+    "carrier",
+}
 # Fixed objects without a risk set of their own. "stop" is a bus stop.
 OTHER_OBSTACLE_LABELS = {
     "parking_meter",
@@ -428,7 +442,7 @@ class GuidanceEventTracker:
         confidence = max(0.0, min(1.0, float(detection.get("confidence", 0.0))))
 
         if label in LOW_CONFIDENCE_SPEECH_LABELS:
-            return confidence >= 0.25
+            return confidence >= 0.22
         if label in NOISY_SPEECH_LABELS:
             return confidence >= 0.55
         return confidence >= 0.35
