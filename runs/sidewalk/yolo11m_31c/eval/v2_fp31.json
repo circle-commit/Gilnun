@@ -1,0 +1,157 @@
+{
+  "weights": "/content/drive/MyDrive/gilnun_sidewalk/yolo11m_31c_v2/weights/best.pt",
+  "split": "fp_test",
+  "images": 4739,
+  "conf": 0.25,
+  "min_area": 0.01,
+  "imgsz": 640,
+  "classes": {
+    "person": {
+      "labels": 547,
+      "tp": 508,
+      "fp": 110,
+      "recall": 0.9287020109689214,
+      "precision": 0.8220064724919094
+    },
+    "car": {
+      "labels": 2415,
+      "tp": 2306,
+      "fp": 1105,
+      "recall": 0.9548654244306418,
+      "precision": 0.6760480797420111
+    },
+    "bicycle": {
+      "labels": 54,
+      "tp": 38,
+      "fp": 16,
+      "recall": 0.7037037037037037,
+      "precision": 0.7037037037037037
+    },
+    "motorcycle": {
+      "labels": 339,
+      "tp": 316,
+      "fp": 52,
+      "recall": 0.9321533923303835,
+      "precision": 0.8586956521739131
+    },
+    "scooter": {
+      "labels": 22,
+      "tp": 19,
+      "fp": 2,
+      "recall": 0.8636363636363636,
+      "precision": 0.9047619047619048
+    },
+    "stroller": {
+      "labels": 0,
+      "tp": 0,
+      "fp": 0,
+      "recall": null,
+      "precision": null
+    },
+    "pole": {
+      "labels": 942,
+      "tp": 902,
+      "fp": 1333,
+      "recall": 0.9575371549893843,
+      "precision": 0.403579418344519
+    },
+    "bollard": {
+      "labels": 237,
+      "tp": 214,
+      "fp": 122,
+      "recall": 0.9029535864978903,
+      "precision": 0.6369047619047619
+    },
+    "bench": {
+      "labels": 30,
+      "tp": 17,
+      "fp": 19,
+      "recall": 0.5666666666666667,
+      "precision": 0.4722222222222222
+    },
+    "tree_trunk": {
+      "labels": 143,
+      "tp": 128,
+      "fp": 100,
+      "recall": 0.8951048951048951,
+      "precision": 0.5614035087719298
+    },
+    "movable_signage": {
+      "labels": 114,
+      "tp": 103,
+      "fp": 138,
+      "recall": 0.9035087719298246,
+      "precision": 0.42738589211618255
+    },
+    "potted_plant": {
+      "labels": 129,
+      "tp": 104,
+      "fp": 70,
+      "recall": 0.8062015503875969,
+      "precision": 0.5977011494252874
+    },
+    "stop": {
+      "labels": 38,
+      "tp": 31,
+      "fp": 19,
+      "recall": 0.8157894736842105,
+      "precision": 0.62
+    },
+    "table": {
+      "labels": 2,
+      "tp": 0,
+      "fp": 16,
+      "recall": 0.0,
+      "precision": 0.0
+    },
+    "barricade": {
+      "labels": 81,
+      "tp": 74,
+      "fp": 44,
+      "recall": 0.9135802469135802,
+      "precision": 0.6271186440677966
+    },
+    "chair": {
+      "labels": 21,
+      "tp": 12,
+      "fp": 18,
+      "recall": 0.5714285714285714,
+      "precision": 0.4
+    },
+    "carrier": {
+      "labels": 0,
+      "tp": 0,
+      "fp": 33,
+      "recall": null,
+      "precision": 0.0
+    },
+    "traffic_cone": {
+      "labels": 114,
+      "tp": 54,
+      "fp": 22,
+      "recall": 0.47368421052631576,
+      "precision": 0.7105263157894737
+    },
+    "trash": {
+      "labels": 50,
+      "tp": 21,
+      "fp": 46,
+      "recall": 0.42,
+      "precision": 0.31343283582089554
+    },
+    "trash_bin": {
+      "labels": 50,
+      "tp": 30,
+      "fp": 12,
+      "recall": 0.6,
+      "precision": 0.7142857142857143
+    }
+  },
+  "overall": {
+    "labels": 5328,
+    "tp": 4877,
+    "fp": 3277,
+    "recall": 0.9153528528528528,
+    "precision": 0.5981113563895021
+  }
+}

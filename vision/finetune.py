@@ -60,6 +60,7 @@ def parse_args() -> argparse.Namespace:
         default=0,
         help="Batch size (0 = auto-detect from GPU VRAM: 128 on 80GB, 64 on 40GB A100, 32 on L4, 16 on T4).",
     )
+    parser.add_argument("--optimizer", default="auto", help="Ultralytics optimizer ('auto', 'AdamW', 'SGD').")
     parser.add_argument("--lr0", type=float, default=0.0015, help="Initial learning rate for full fine-tuning.")
     parser.add_argument("--lrf", type=float, default=0.05, help="Final cosine learning-rate fraction.")
     parser.add_argument("--close-mosaic", type=int, default=4, help="Disable mosaic in the last N epochs.")
@@ -255,6 +256,7 @@ def finetune() -> None:
         name=args.name,
         exist_ok=True,
         patience=args.patience,
+        optimizer=args.optimizer,
         lr0=args.lr0,
         lrf=args.lrf,
         cos_lr=True,

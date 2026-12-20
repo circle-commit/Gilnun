@@ -139,6 +139,9 @@ WEAK_PSEUDO_CLASSES: set[str] = {
     "barricade",
     "scooter",
     "potted_plant",
+    "pole",
+    "tree_trunk",
+    "movable_signage",
 }
 
 DEFAULT_OUTPUT = Path("datasets/colab_finetune")
