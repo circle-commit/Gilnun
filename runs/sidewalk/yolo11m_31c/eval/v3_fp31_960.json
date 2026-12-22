@@ -1,0 +1,190 @@
+{
+  "weights": "/content/drive/MyDrive/gilnun_sidewalk/yolo11m_31c_v3/weights/best.pt",
+  "split": "fp_test",
+  "images": 4739,
+  "conf": "per_class",
+  "class_thresholds": {
+    "person": 0.42,
+    "car": 0.35,
+    "truck": 0.25,
+    "bus": 0.25,
+    "bicycle": 0.28,
+    "motorcycle": 0.25,
+    "scooter": 0.35,
+    "wheelchair": 0.25,
+    "stroller": 0.25,
+    "traffic_light": 0.3,
+    "traffic_sign": 0.3,
+    "pole": 0.45,
+    "bollard": 0.3,
+    "bench": 0.25,
+    "tree_trunk": 0.48,
+    "movable_signage": 0.55,
+    "potted_plant": 0.3,
+    "parking_meter": 0.3,
+    "stop": 0.3,
+    "table": 0.42,
+    "barricade": 0.3,
+    "chair": 0.42,
+    "fire_hydrant": 0.25,
+    "kiosk": 0.3,
+    "carrier": 0.42,
+    "dog": 0.25,
+    "traffic_light_controller": 0.3,
+    "power_controller": 0.3,
+    "traffic_cone": 0.32,
+    "trash": 0.42,
+    "trash_bin": 0.22
+  },
+  "min_area": 0.01,
+  "imgsz": 960,
+  "classes": {
+    "person": {
+      "labels": 547,
+      "tp": 507,
+      "fp": 78,
+      "recall": 0.926873857404022,
+      "precision": 0.8666666666666667
+    },
+    "car": {
+      "labels": 2415,
+      "tp": 2305,
+      "fp": 842,
+      "recall": 0.9544513457556936,
+      "precision": 0.7324435970765809
+    },
+    "bicycle": {
+      "labels": 54,
+      "tp": 37,
+      "fp": 12,
+      "recall": 0.6851851851851852,
+      "precision": 0.7551020408163265
+    },
+    "motorcycle": {
+      "labels": 339,
+      "tp": 313,
+      "fp": 63,
+      "recall": 0.9233038348082596,
+      "precision": 0.8324468085106383
+    },
+    "scooter": {
+      "labels": 22,
+      "tp": 19,
+      "fp": 7,
+      "recall": 0.8636363636363636,
+      "precision": 0.7307692307692307
+    },
+    "stroller": {
+      "labels": 0,
+      "tp": 0,
+      "fp": 0,
+      "recall": null,
+      "precision": null
+    },
+    "pole": {
+      "labels": 942,
+      "tp": 858,
+      "fp": 692,
+      "recall": 0.910828025477707,
+      "precision": 0.5535483870967742
+    },
+    "bollard": {
+      "labels": 237,
+      "tp": 194,
+      "fp": 87,
+      "recall": 0.8185654008438819,
+      "precision": 0.6903914590747331
+    },
+    "bench": {
+      "labels": 30,
+      "tp": 21,
+      "fp": 36,
+      "recall": 0.7,
+      "precision": 0.3684210526315789
+    },
+    "tree_trunk": {
+      "labels": 143,
+      "tp": 124,
+      "fp": 56,
+      "recall": 0.8671328671328671,
+      "precision": 0.6888888888888889
+    },
+    "movable_signage": {
+      "labels": 114,
+      "tp": 104,
+      "fp": 84,
+      "recall": 0.9122807017543859,
+      "precision": 0.5531914893617021
+    },
+    "potted_plant": {
+      "labels": 129,
+      "tp": 111,
+      "fp": 62,
+      "recall": 0.8604651162790697,
+      "precision": 0.6416184971098265
+    },
+    "stop": {
+      "labels": 38,
+      "tp": 35,
+      "fp": 18,
+      "recall": 0.9210526315789473,
+      "precision": 0.660377358490566
+    },
+    "table": {
+      "labels": 2,
+      "tp": 0,
+      "fp": 15,
+      "recall": 0.0,
+      "precision": 0.0
+    },
+    "barricade": {
+      "labels": 81,
+      "tp": 69,
+      "fp": 44,
+      "recall": 0.8518518518518519,
+      "precision": 0.6106194690265486
+    },
+    "chair": {
+      "labels": 21,
+      "tp": 9,
+      "fp": 9,
+      "recall": 0.42857142857142855,
+      "precision": 0.5
+    },
+    "carrier": {
+      "labels": 0,
+      "tp": 0,
+      "fp": 35,
+      "recall": null,
+      "precision": 0.0
+    },
+    "traffic_cone": {
+      "labels": 114,
+      "tp": 72,
+      "fp": 37,
+      "recall": 0.631578947368421,
+      "precision": 0.6605504587155964
+    },
+    "trash": {
+      "labels": 50,
+      "tp": 21,
+      "fp": 41,
+      "recall": 0.42,
+      "precision": 0.3387096774193548
+    },
+    "trash_bin": {
+      "labels": 50,
+      "tp": 31,
+      "fp": 25,
+      "recall": 0.62,
+      "precision": 0.5535714285714286
+    }
+  },
+  "overall": {
+    "labels": 5328,
+    "tp": 4830,
+    "fp": 2243,
+    "recall": 0.9065315315315315,
+    "precision": 0.6828785522409162
+  }
+}

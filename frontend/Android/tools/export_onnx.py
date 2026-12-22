@@ -24,8 +24,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_WEIGHTS = REPO_ROOT / "runs/sidewalk/yolo11m_31c/weights/best.pt"
 DEFAULT_OUTPUT = REPO_ROOT / "frontend/Android/app/src/main/assets/sidewalk_detector.onnx"
 
-# Upright portrait frames at imgsz=640, as in PyTorch rect inference (see export_coreml.py).
-DEFAULT_IMGSZ = (640, 384)
+# Upright portrait frames at imgsz=960, as in PyTorch rect inference (see export_coreml.py).
+DEFAULT_IMGSZ = (960, 544)
 
 
 def parse_args() -> argparse.Namespace:

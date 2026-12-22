@@ -51,7 +51,7 @@ APP_CONFIDENCE = DEFAULT_CONFIDENCE_THRESHOLD
 APP_NMS_IOU = 0.5
 APP_MAX_DETECTIONS = 20
 APP_MIN_AREA = 0.01
-APP_IMAGE_SIZE = 640  # the Core ML model's input
+APP_IMAGE_SIZE = 960  # the Core ML / ONNX model's portrait long-side input
 
 
 def parse_args() -> argparse.Namespace:

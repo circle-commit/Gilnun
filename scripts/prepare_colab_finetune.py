@@ -257,6 +257,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--val-images", type=int, default=5000, help="Max images in val_subset.txt.")
     parser.add_argument("--repeat-threshold", type=float, default=0.08, help="LVIS repeat-factor threshold.")
     parser.add_argument("--max-repeat", type=float, default=8.0, help="Max repeat factor per image.")
+    parser.add_argument(
+        "--neg-repeat",
+        type=float,
+        default=1.5,
+        help="Repeat factor for empty-label indoor/hard-negative frames (IN_*, NEG_*) in train_balanced.txt.",
+    )
+    parser.add_argument("--pseudo-imgsz", type=int, default=960, help="Inference image size for teacher pseudo-labeling.")
     parser.add_argument("--pseudo-batch", type=int, default=64, help="Batch size for teacher pseudo-labeling.")
     parser.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 4), help="CPU worker processes.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed.")
@@ -665,6 +672,10 @@ def pseudo_label_frames(args: argparse.Namespace, active_ids: dict[str, int]) ->
         if not img_dir.exists():
             continue
         for img_path in sorted(img_dir.glob("*.jpg")):
+            # Never run the outdoor sidewalk teacher on indoor (`IN_*`) or hard-negative (`NEG_*`)
+            # frames: otherwise outdoor hallucinations (e.g., `truck`, `pole`) pollute negative labels.
+            if img_path.stem.startswith(("IN_", "NEG_")):
+                continue
             if not (marker_dir / f"{split}_{img_path.stem}").exists():
                 candidates.append((split, img_path))
 
@@ -686,7 +697,7 @@ def pseudo_label_frames(args: argparse.Namespace, active_ids: dict[str, int]) ->
         batch = candidates[start : start + args.pseudo_batch]
         results = model.predict(
             [str(p) for _, p in batch],
-            imgsz=640,
+            imgsz=args.pseudo_imgsz,
             conf=0.50,
             iou=0.50,
             device=device,
@@ -787,7 +798,12 @@ def write_lists_and_configs(args: argparse.Namespace, active_classes: list[str],
     balanced_lines: list[str] = []
     balanced_counts: Counter = Counter()
     for img_path, present in classes_by_img.items():
-        factor = max((class_factor.get(c, 1.0) for c in present), default=1.0)
+        if present:
+            factor = max((class_factor.get(c, 1.0) for c in present), default=1.0)
+        elif img_path.stem.startswith(("IN_", "NEG_")):
+            factor = max(1.0, args.neg_repeat)
+        else:
+            factor = 1.0
         repeats = int(factor) + (1 if rng.random() < factor - int(factor) else 0)
         balanced_lines.extend([f"./images/train/{img_path.name}"] * repeats)
         for c in present:
@@ -840,12 +856,36 @@ def write_lists_and_configs(args: argparse.Namespace, active_classes: list[str],
         encoding="utf-8",
     )
 
+    indoor_test_dir = args.output / "images" / "indoor_test"
+    indoor_cnt = len(list(indoor_test_dir.glob("*.jpg"))) if indoor_test_dir.exists() else 0
+    if indoor_cnt > 0:
+        indoor_scored = [
+            c for c in (
+                "person", "car", "truck", "bus", "motorcycle", "bicycle", "scooter",
+                "traffic_light", "traffic_sign", "pole", "bollard", "bench", "tree_trunk",
+                "movable_signage", "potted_plant", "stop", "table", "barricade", "chair",
+                "carrier", "dog", "traffic_cone", "trash", "trash_bin",
+            )
+            if c in class_ids
+        ]
+        indoor_cfg = {
+            "indoor_test": "images/indoor_test",
+            "names": names,
+            "scored": indoor_scored,
+        }
+        (args.output / "data_indoor_test.yaml").write_text(
+            yaml.safe_dump(indoor_cfg, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+
+    neg_train = sum(1 for p, s in classes_by_img.items() if not s)
+    in_train = sum(1 for p in classes_by_img if p.stem.startswith(("IN_", "NEG_")))
     print(f"\n=== Dataset Summary ({args.output}) ===")
-    print(f"Unique train: {len(train_imgs)} -> balanced epoch entries: {len(balanced_lines)}")
+    print(f"Unique train: {len(train_imgs)} (empty-label background: {neg_train}, indoor/hard-neg: {in_train}) -> balanced epoch entries: {len(balanced_lines)}")
     print(f"Unique val:   {len(val_imgs)} -> val_subset.txt: {len(val_sample)}")
     test_cnt = len(list((args.output / "images" / "test").glob("*.jpg"))) if (args.output / "images" / "test").exists() else 0
     fp_cnt = len(list((args.output / "images" / "fp_test").glob("*.jpg"))) if (args.output / "images" / "fp_test").exists() else 0
-    print(f"Held-out sidewalk test: {test_cnt} | First-person test: {fp_cnt}")
+    print(f"Held-out sidewalk test: {test_cnt} | First-person test: {fp_cnt} | Indoor anti-hallucination test: {indoor_cnt}")
     print(f"\n{'id':<4}{'class':<26}{'train_imgs':>12}{'repeat':>8}{'epoch_entries':>15}")
     for cid, cname in names.items():
         cnt = images_per_class[cid]

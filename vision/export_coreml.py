@@ -20,10 +20,10 @@ from ultralytics import YOLO
 DEFAULT_WEIGHTS = Path("runs/sidewalk/yolo11m_31c/weights/best.pt")
 DEFAULT_OUTPUT = Path("frontend/IOS_Swift/Gilnun/SidewalkDetector.mlpackage")
 
-# The app analyzes upright portrait frames (1080x1920). A 640x384 (height x width)
+# The app analyzes upright portrait frames (1080x1920). A 960x544 (height x width)
 # input is exactly what PyTorch rect inference uses for that aspect ratio at
-# imgsz=640, so on-device results match the training/validation setup.
-DEFAULT_IMGSZ = (640, 384)
+# imgsz=960, preserving 2.125x more detail for distant small sidewalk hazards.
+DEFAULT_IMGSZ = (960, 544)
 
 
 def _patch_coremltools_numpy2_cast() -> None:

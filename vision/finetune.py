@@ -53,7 +53,7 @@ def parse_args() -> argparse.Namespace:
         default=2,
         help="Backbone-frozen warmup epochs when new classes are added (0 to skip).",
     )
-    parser.add_argument("--imgsz", type=int, default=640, help="Training image size.")
+    parser.add_argument("--imgsz", type=int, default=960, help="Training image size.")
     parser.add_argument(
         "--batch",
         type=int,
@@ -72,26 +72,34 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def auto_batch_size(device: str) -> int:
-    """Pick a safe high-throughput batch size for YOLO11m@640 based on available GPU VRAM."""
+def auto_batch_size(device: str, imgsz: int = 640) -> int:
+    """Pick a safe high-throughput batch size for YOLO11m scaled to `imgsz` and available GPU VRAM."""
 
     if device in {"cpu", "mps"} or not torch.cuda.is_available():
-        return 16
+        return 8 if imgsz > 640 else 16
     try:
         gpu_index = int(str(device).split(",")[0])
     except ValueError:
         gpu_index = 0
     vram_gib = torch.cuda.get_device_properties(gpu_index).total_memory / (1024**3)
     if vram_gib >= 70:
-        batch = 128  # A100 80GB / H100 80GB (~60 GB VRAM used)
+        base_batch = 128  # A100 80GB / H100 80GB
     elif vram_gib >= 35:
-        batch = 64   # Colab A100 40GB (~30 GB VRAM used)
+        base_batch = 64   # Colab A100 40GB
     elif vram_gib >= 20:
-        batch = 32   # Colab L4 24GB
+        base_batch = 32   # Colab L4 24GB
     else:
-        batch = 16   # Colab T4 15GB
+        base_batch = 16   # Colab T4 15GB
+
+    if imgsz > 640:
+        area_scale = (640.0 / float(imgsz)) ** 2
+        scaled = base_batch * area_scale
+        step = 8 if scaled >= 16 else 4
+        batch = max(4, int(scaled // step) * step)
+    else:
+        batch = base_batch
     gpu_name = torch.cuda.get_device_name(gpu_index)
-    print(f"Auto-selected batch={batch} for {gpu_name} ({vram_gib:.1f} GiB VRAM).")
+    print(f"Auto-selected batch={batch} for {gpu_name} ({vram_gib:.1f} GiB VRAM, imgsz={imgsz}).")
     return batch
 
 
@@ -201,7 +209,7 @@ def finetune() -> None:
     target_names = [names_dict[i] for i in range(len(names_dict))]
 
     device = args.device or default_device()
-    batch = args.batch if args.batch > 0 else auto_batch_size(device)
+    batch = args.batch if args.batch > 0 else auto_batch_size(device, imgsz=args.imgsz)
     amp = device not in {"cpu", "mps"}
 
     warmstart_path = project / f"{args.name}_warmstart.pt"

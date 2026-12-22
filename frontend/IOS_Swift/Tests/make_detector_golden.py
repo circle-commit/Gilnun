@@ -61,7 +61,7 @@ def main() -> None:
 
         result = model.predict(
             source=crop,
-            imgsz=640,
+            imgsz=960,
             conf=NMS_CONFIDENCE_THRESHOLD,
             iou=IOU_THRESHOLD,
             max_det=100,

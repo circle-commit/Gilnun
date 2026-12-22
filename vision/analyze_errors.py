@@ -28,6 +28,7 @@ import yaml
 from vision.device import default_device
 from vision.evaluate_app import (
     APP_CONFIDENCE,
+    APP_IMAGE_SIZE,
     APP_MAX_DETECTIONS,
     APP_MIN_AREA,
     APP_NMS_IOU,
@@ -103,7 +104,7 @@ def build_cache(args: argparse.Namespace) -> dict:
         view_area = view_width * view_height
 
         result = model.predict(
-            view, imgsz=640, conf=args.min_conf, iou=APP_NMS_IOU, max_det=APP_MAX_DETECTIONS, device=device, verbose=False
+            view, imgsz=APP_IMAGE_SIZE, conf=args.min_conf, iou=APP_NMS_IOU, max_det=APP_MAX_DETECTIONS, device=device, verbose=False
         )[0]
         detections = [
             [int(cls), round(float(score), 4), *[round(v, 1) for v in xyxy]]
