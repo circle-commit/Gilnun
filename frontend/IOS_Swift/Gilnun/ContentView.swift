@@ -100,10 +100,28 @@ struct ContentView: View {
 
     var body: some View {
         GeometryReader { geo in
-            if mode == .ocr {
-                ocrDualContrastLayout(size: geo.size, safeBottom: geo.safeAreaInsets.bottom)
-            } else {
-                liveColorBlockLayout(size: geo.size, safeBottom: geo.safeAreaInsets.bottom)
+            let viewportHeight = round(geo.size.height * (mode == .ocr ? 0.25 : 0.46))
+            let panelHeight = max(0, geo.size.height - viewportHeight)
+
+            VStack(spacing: 0) {
+                // Keep a single persistent CameraPreview instance across Live (46%) and OCR (25%)
+                // modes so AVCaptureSession's single video preview connection is never contested
+                // or dropped during animated mode transitions.
+                cameraViewport(width: geo.size.width, height: viewportHeight)
+
+                if mode == .ocr {
+                    ocrBottomPanel(
+                        width: geo.size.width,
+                        height: panelHeight,
+                        safeBottom: geo.safeAreaInsets.bottom
+                    )
+                } else {
+                    liveBottomPanel(
+                        width: geo.size.width,
+                        height: panelHeight,
+                        safeBottom: geo.safeAreaInsets.bottom
+                    )
+                }
             }
         }
         .ignoresSafeArea()
@@ -216,26 +234,15 @@ struct ContentView: View {
         #endif
     }
 
-    // MARK: - Live Mode: Top Camera Viewport + Bottom Full-Bleed Color Block
+    // MARK: - Persistent Top Camera Viewport (Live 46% / OCR 25%)
     @ViewBuilder
-    private func liveColorBlockLayout(size: CGSize, safeBottom: CGFloat) -> some View {
-        let topHeight = round(size.height * 0.46)
-        let effectiveSurface: Color = cam.isCameraDenied
-            ? Severity.vermilion
-            : (cam.cameraStopMessage != nil ? Severity.acidLime : severity.surface)
-        let effectiveInk: Color = cam.isCameraDenied
-            ? .white
-            : (cam.cameraStopMessage != nil ? Severity.pureBlack : severity.ink)
-        let copy = liveHeroCopy
+    private func cameraViewport(width: CGFloat, height: CGFloat) -> some View {
+        ZStack {
+            Color.black
+            cameraFeedView(width: width, height: height)
+            TopScrim()
 
-        VStack(spacing: 0) {
-            // Top 46%: Uncluttered Live Camera Viewport + Acid-Lime Braille + Corner Reticle
-            ZStack {
-                Color.black
-                cameraFeedView(width: size.width, height: topHeight)
-
-                TopScrim()
-
+            if mode == .live {
                 BrailleOverlay(
                     mask: cam.brailleMask,
                     imageSize: cam.liveImageSize,
@@ -246,101 +253,133 @@ struct ContentView: View {
                     boxes: cam.liveBoxes,
                     imageSize: cam.liveImageSize
                 )
-            }
-            .frame(width: size.width, height: topHeight)
-            .clipped()
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(Severity.pureBlack)
-                    .frame(height: 3)
-            }
-
-            // Bottom 54%: Full-Bleed High-Contrast Assistive Color Block
-            VStack(alignment: .leading, spacing: 0) {
-                // 1. Structural Meta Bar (2pt solid rule)
-                HStack(alignment: .center, spacing: 12) {
-                    Text(liveStateStamp)
-                        .font(.subheadline.weight(.black))
-                        .tracking(0.4)
-                    Spacer(minLength: 8)
-                    Text(liveMetricBadge)
-                        .font(.system(.subheadline, design: .monospaced).weight(.black))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(effectiveInk.opacity(0.12), ignoresSafeAreaEdges: [])
-                }
-                .foregroundStyle(effectiveInk)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
-                .overlay(alignment: .bottom) {
-                    Rectangle()
-                        .fill(effectiveInk.opacity(0.26))
-                        .frame(height: 2)
-                }
-
-                // 2. Massive Hero Typography Zone (+ Pedestrian signal pill & Settings button)
-                VStack(alignment: .leading, spacing: 10) {
-                    Spacer(minLength: 4)
-
-                    if let dropOff = cam.activeDropOff, !cam.isCameraDenied, cam.cameraStopMessage == nil {
-                        Text(dropOff.badgeText)
-                            .font(.subheadline.weight(.black))
-                            .tracking(0.4)
-                            .foregroundStyle(effectiveSurface)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(effectiveInk, ignoresSafeAreaEdges: [])
-                            .accessibilityLabel("전방 지면 경고: \(dropOff.heroHeadline)")
-                    } else if let signal = cam.pedestrianSignal, !cam.isCameraDenied, cam.cameraStopMessage == nil {
-                        Text(signal.state.badgeText)
-                            .font(.subheadline.weight(.black))
-                            .tracking(0.4)
-                            .foregroundStyle(effectiveSurface)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(effectiveInk, ignoresSafeAreaEdges: [])
-                            .accessibilityLabel("보행 신호 상태: \(signal.state.heroHeadline)")
+            } else {
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    HStack {
+                        Text("OCR VIEWFINDER")
+                            .font(.system(.caption, design: .monospaced).weight(.black))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Severity.pureBlack, ignoresSafeAreaEdges: [])
+                            .foregroundStyle(Severity.acidLime)
+                        Spacer()
+                        Text(statusText)
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Severity.pureBlack.opacity(0.84), ignoresSafeAreaEdges: [])
+                            .foregroundStyle(Color.white)
                     }
-
-                    Text(copy.giant)
-                        .font(.system(size: 44, weight: .black))
-                        .foregroundStyle(effectiveInk)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.62)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if !copy.sub.isEmpty {
-                        Text(copy.sub)
-                            .font(.title3.weight(.heavy))
-                            .foregroundStyle(effectiveInk.opacity(0.90))
-                            .lineLimit(3)
-                            .minimumScaleFactor(0.75)
-                    }
-
-                    if cam.isCameraDenied, !cam.isCameraRestricted {
-                        settingsButton(ink: Severity.pureBlack, fill: .white)
-                            .padding(.top, 6)
-                    }
-
-                    Spacer(minLength: 4)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
                 }
-                .padding(.horizontal, 20)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .transaction { $0.animation = nil }
-                .accessibilityElement(children: .contain)
-
-                // 3. Full-Width Solid Black Mode Command Strip
-                modeCommandBar(safeBottom: safeBottom)
+                .accessibilityHidden(true)
             }
-            .frame(width: size.width, height: size.height - topHeight)
-            .background(effectiveSurface, ignoresSafeAreaEdges: .bottom)
+        }
+        .frame(width: width, height: height)
+        .clipped()
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Severity.pureBlack)
+                .frame(height: 3)
         }
     }
 
-    // MARK: - OCR Mode: Inverted Dual-Contrast (Pure White Readout + Pure Black Action Block)
+    // MARK: - Live Mode: Bottom Full-Bleed Color Block (54%)
     @ViewBuilder
-    private func ocrDualContrastLayout(size: CGSize, safeBottom: CGFloat) -> some View {
-        let topStripHeight = round(size.height * 0.25)
+    private func liveBottomPanel(width: CGFloat, height: CGFloat, safeBottom: CGFloat) -> some View {
+        let effectiveSurface: Color = cam.isCameraDenied
+            ? Severity.vermilion
+            : (cam.cameraStopMessage != nil ? Severity.acidLime : severity.surface)
+        let effectiveInk: Color = cam.isCameraDenied
+            ? .white
+            : (cam.cameraStopMessage != nil ? Severity.pureBlack : severity.ink)
+        let copy = liveHeroCopy
+
+        VStack(alignment: .leading, spacing: 0) {
+            // 1. Structural Meta Bar (2pt solid rule)
+            HStack(alignment: .center, spacing: 12) {
+                Text(liveStateStamp)
+                    .font(.subheadline.weight(.black))
+                    .tracking(0.4)
+                Spacer(minLength: 8)
+                Text(liveMetricBadge)
+                    .font(.system(.subheadline, design: .monospaced).weight(.black))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(effectiveInk.opacity(0.12), ignoresSafeAreaEdges: [])
+            }
+            .foregroundStyle(effectiveInk)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(effectiveInk.opacity(0.26))
+                    .frame(height: 2)
+            }
+
+            // 2. Massive Hero Typography Zone (+ Drop-Off / Pedestrian signal pill & Settings button)
+            VStack(alignment: .leading, spacing: 10) {
+                Spacer(minLength: 4)
+
+                if let dropOff = cam.activeDropOff, !cam.isCameraDenied, cam.cameraStopMessage == nil {
+                    Text(dropOff.badgeText)
+                        .font(.subheadline.weight(.black))
+                        .tracking(0.4)
+                        .foregroundStyle(effectiveSurface)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(effectiveInk, ignoresSafeAreaEdges: [])
+                        .accessibilityLabel("전방 지면 경고: \(dropOff.heroHeadline)")
+                } else if let signal = cam.pedestrianSignal, !cam.isCameraDenied, cam.cameraStopMessage == nil {
+                    Text(signal.state.badgeText)
+                        .font(.subheadline.weight(.black))
+                        .tracking(0.4)
+                        .foregroundStyle(effectiveSurface)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(effectiveInk, ignoresSafeAreaEdges: [])
+                        .accessibilityLabel("보행 신호 상태: \(signal.state.heroHeadline)")
+                }
+
+                Text(copy.giant)
+                    .font(.system(size: 44, weight: .black))
+                    .foregroundStyle(effectiveInk)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.62)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if !copy.sub.isEmpty {
+                    Text(copy.sub)
+                        .font(.title3.weight(.heavy))
+                        .foregroundStyle(effectiveInk.opacity(0.90))
+                        .lineLimit(3)
+                        .minimumScaleFactor(0.75)
+                }
+
+                if cam.isCameraDenied, !cam.isCameraRestricted {
+                    settingsButton(ink: Severity.pureBlack, fill: .white)
+                        .padding(.top, 6)
+                }
+
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .transaction { $0.animation = nil }
+            .accessibilityElement(children: .contain)
+
+            // 3. Full-Width Solid Black Mode Command Strip
+            modeCommandBar(safeBottom: safeBottom)
+        }
+        .frame(width: width, height: height)
+        .background(effectiveSurface, ignoresSafeAreaEdges: .bottom)
+    }
+
+    // MARK: - OCR Mode: Inverted Dual-Contrast Bottom Panel (75%)
+    @ViewBuilder
+    private func ocrBottomPanel(width: CGFloat, height: CGFloat, safeBottom: CGFloat) -> some View {
         let hasText = (cam.latestDetectedText?.isEmpty == false)
         let mainOCRText: String = {
             if cam.isCameraDenied { return cam.cameraAccessMessage }
@@ -349,37 +388,6 @@ struct ContentView: View {
         }()
 
         VStack(spacing: 0) {
-            // Top 25%: Compact Live Camera Viewfinder Strip
-            ZStack(alignment: .bottomLeading) {
-                Color.black
-                cameraFeedView(width: size.width, height: topStripHeight)
-                TopScrim()
-
-                HStack {
-                    Text("OCR VIEWFINDER")
-                        .font(.system(.caption, design: .monospaced).weight(.black))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Severity.pureBlack, ignoresSafeAreaEdges: [])
-                        .foregroundStyle(Severity.acidLime)
-                    Spacer()
-                    Text(statusText)
-                        .font(.caption.weight(.bold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Severity.pureBlack.opacity(0.84), ignoresSafeAreaEdges: [])
-                        .foregroundStyle(Color.white)
-                }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 12)
-                .accessibilityHidden(true)
-            }
-            .frame(width: size.width, height: topStripHeight)
-            .clipped()
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(Severity.pureBlack).frame(height: 3)
-            }
-
             // Middle Pure White Block (#FFFFFF) + Pure Black Giant Typography (#080808)
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -456,9 +464,10 @@ struct ContentView: View {
 
                 modeCommandBar(safeBottom: safeBottom)
             }
-            .frame(width: size.width)
+            .frame(width: width)
             .background(Severity.pureBlack, ignoresSafeAreaEdges: .bottom)
         }
+        .frame(width: width, height: height)
     }
 
     // MARK: - Shared Tactile Mode Bar & Settings CTA

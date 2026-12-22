@@ -346,7 +346,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     private func setupSession() {
         // The LiDAR camera streams the same wide-camera video plus depth (iPhone 12 Pro and later Pro models).
         let lidarCamera = AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back)
-        let lidarFormats = lidarCamera.flatMap(Self.depthFormats)
+        let lidarFormats = lidarCamera.flatMap { Self.depthFormats(of: $0) }
         let camera = lidarFormats != nil ? lidarCamera : AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
         guard let device = camera, let input = try? AVCaptureDeviceInput(device: device) else {
             // No frames will ever come. The mode announcement says so, and the watchdog
@@ -360,6 +360,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         videoDevice = device
 
         session.beginConfiguration()
+        session.automaticallyConfiguresApplicationAudioSession = false
         if session.canAddInput(input) {
             session.addInput(input)
         }
@@ -664,13 +665,21 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     /// wide camera streams by default, so detection and the preview see the same frames as
     /// on iPhones without LiDAR.
     private static func depthFormats(of device: AVCaptureDevice) -> (video: AVCaptureDevice.Format, depth: AVCaptureDevice.Format)? {
-        let format = device.formats.last { format in
+        let candidates = device.formats.filter { format in
             let dimensions = format.formatDescription.dimensions
+            let subType = format.formatDescription.mediaSubType.rawValue
             return dimensions.width == 1920 && dimensions.height == 1080
-                && format.formatDescription.mediaSubType.rawValue == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-                && !format.isVideoBinned
+                && (subType == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                    || subType == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
                 && !format.supportedDepthDataFormats.isEmpty
         }
+        // Prefer unbinned full-range 1080p where available (12MP sensors), falling back cleanly
+        // to 2x2 pixel-binned 1080p formats on 48MP Quad-Bayer sensors (iPhone 14/15/16 Pro).
+        let format = candidates.last {
+            !$0.isVideoBinned && $0.formatDescription.mediaSubType.rawValue == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        } ?? candidates.last {
+            $0.formatDescription.mediaSubType.rawValue == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        } ?? candidates.last
         let depthFormat = format?.supportedDepthDataFormats.last { depthFormat in
             let type = depthFormat.formatDescription.mediaSubType.rawValue
             return type == kCVPixelFormatType_DepthFloat16 || type == kCVPixelFormatType_DepthFloat32
