@@ -100,9 +100,10 @@
 				};
 			};
 			buildConfigurationList = 67ED53592F89085D000FF811 /* Build configuration list for PBXProject "Gilnun" */;
-			developmentRegion = en;
+			developmentRegion = ko;
 			hasScannedForEncodings = 0;
 			knownRegions = (
+				ko,
 				en,
 				Base,
 			);

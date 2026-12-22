@@ -72,6 +72,7 @@ private enum Severity {
 // MARK: - Root View
 struct ContentView: View {
     @StateObject private var cam = CameraManager()
+    @ObservedObject private var shortcutRouter = ShortcutRouter.shared
     @State private var mode: AppMode = .live
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
@@ -120,7 +121,59 @@ struct ContentView: View {
         )
         .accessibilityAction(.magicTap) { toggleMode() }
         .preferredColorScheme(.dark)
-        .onAppear { cam.setMode(mode.processingMode) }
+        .onAppear { handleAppear() }
+        .onChange(of: shortcutRouter.sequence) { _, _ in
+            if let command = shortcutRouter.consumePending() {
+                applyShortcut(command, isColdStart: false)
+            }
+        }
+    }
+
+    private func handleAppear() {
+        if let command = shortcutRouter.consumePending() {
+            applyShortcut(command, isColdStart: true)
+        } else {
+            cam.setMode(mode.processingMode)
+        }
+    }
+
+    private func applyShortcut(_ command: ShortcutCommand, isColdStart: Bool) {
+        switch command {
+        case .startLive:
+            if isColdStart {
+                mode = .live
+                cam.setMode(AppMode.live.processingMode)
+            } else if mode != .live {
+                selectMode(.live)
+            } else {
+                cam.setMode(AppMode.live.processingMode)
+            }
+        case .startOCR:
+            if isColdStart {
+                mode = .ocr
+                cam.setMode(AppMode.ocr.processingMode)
+            } else if mode != .ocr {
+                selectMode(.ocr)
+            } else {
+                cam.setMode(AppMode.ocr.processingMode)
+            }
+        case .toggleMode:
+            if isColdStart {
+                // On cold start from Action Button toggle, start in default live guidance mode.
+                mode = .live
+                cam.setMode(AppMode.live.processingMode)
+            } else {
+                toggleMode()
+            }
+        case .repeatLastText:
+            if mode != .ocr {
+                mode = .ocr
+                cam.setMode(AppMode.ocr.processingMode)
+            }
+            if !cam.isCameraDenied {
+                cam.repeatLastText()
+            }
+        }
     }
 
     private func toggleMode() {
