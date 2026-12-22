@@ -76,6 +76,7 @@ func generateSampleWalkVideo(outPath: String, repoRoot: String) throws {
         ("test_images/Bbox_0151_MP_SEL_023054.jpg", 4.0, 1.00, 1.45, 0.45, 0.55),
         ("test_images/Bbox_0170_MP_SEL_031192.jpg", 4.0, 1.05, 1.55, 0.36, 0.68),
         ("test_images/Bbox_0221_MP_SEL_037129.jpg", 4.0, 1.00, 1.45, 0.44, 0.44),
+        ("test_images/Bbox_0110_MP_SEL_013485.jpg", 4.0, 1.00, 1.18, 0.42, 0.36),
     ]
     let outW = 540
     let outH = 960
@@ -169,6 +170,7 @@ struct QueuedSpeech {
     let urgency: RiskLevel
     let token: SceneAnalyzer.SpeechToken?
     let brailleCommit: BrailleBlockTracker.Commit?
+    let signalCommit: PedestrianSignalTracker.Commit?
 }
 
 struct PlayingSpeech {
@@ -357,6 +359,7 @@ let detector = try ObjectDetector(compiledModelURL: URL(fileURLWithPath: args.de
 let brailleSegmenter = try BrailleBlockSegmenter(compiledModelURL: URL(fileURLWithPath: args.brailleModelPath))
 let sceneAnalyzer = SceneAnalyzer()
 let brailleTracker = BrailleBlockTracker()
+let signalTracker = PedestrianSignalTracker()
 var speechQueue = GuidanceSpeechQueue<QueuedSpeech>()
 var playing: PlayingSpeech?
 
@@ -411,6 +414,9 @@ func forget(_ item: QueuedSpeech) {
     if let commit = item.brailleCommit {
         brailleTracker.rollback(commit)
     }
+    if let commit = item.signalCommit {
+        signalTracker.rollback(commit)
+    }
 }
 
 while let sample = trackOutput.copyNextSampleBuffer() {
@@ -425,6 +431,7 @@ while let sample = trackOutput.copyNextSampleBuffer() {
         pendingCuts.removeFirst()
         sceneAnalyzer.reset()
         brailleTracker.reset()
+        signalTracker.reset()
         _ = speechQueue.clear()
         playing = nil
     }
@@ -493,6 +500,21 @@ while let sample = trackOutput.copyNextSampleBuffer() {
             cameraYaw: nil
         )
 
+        let mainSignal = PedestrianSignalReader.mainSignal(
+            in: rawDetections,
+            frameWidth: Double(frameSize.width),
+            frameHeight: Double(frameSize.height)
+        )
+        let lamp = mainSignal.map {
+            PedestrianSignalReader.read(in: ciImage, box: $0.bbox, context: detector.context, colorSpace: detector.colorSpace)
+        }
+        let canSpeakSignal = !result.isStopWarning && result.voiceUrgency < .critical
+        var signalCommit: PedestrianSignalTracker.Commit?
+        if let signalNews = signalTracker.update(lamp: lamp, now: simNow, canSpeak: canSpeakSignal) {
+            result.prependSignalAnnouncement(signalNews.message)
+            signalCommit = signalTracker.lastCommit
+        }
+
         let canSpeakBraille = result.voiceGuide.isEmpty || result.voiceUrgency < .high
         var brailleCommit: BrailleBlockTracker.Commit?
         if let brailleMsg = brailleTracker.update(mask, now: simNow, canSpeak: canSpeakBraille) {
@@ -502,7 +524,10 @@ while let sample = trackOutput.copyNextSampleBuffer() {
 
         lastDetections = result.detections
         lastBrailleMask = mask
-        let topScore = result.detections.map(GuidanceRules.displayRisk).max() ?? 0
+        let topScore = max(
+            result.detections.map(GuidanceRules.displayRisk).max() ?? 0,
+            signalTracker.visualState?.minimumDisplayRisk ?? 0
+        )
         lastRiskScore = topScore
 
         if !result.voiceGuide.isEmpty {
@@ -510,7 +535,8 @@ while let sample = trackOutput.copyNextSampleBuffer() {
                 text: result.voiceGuide,
                 urgency: result.voiceUrgency,
                 token: result.speechToken,
-                brailleCommit: brailleCommit
+                brailleCommit: brailleCommit,
+                signalCommit: signalCommit
             )
             let decision = speechQueue.offer(
                 queued,

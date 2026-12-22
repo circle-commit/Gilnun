@@ -28,6 +28,8 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     @Published var liveImageSize: CGSize = .zero
     /// Braille guide blocks in the latest live frame, highlighted for low-vision users.
     @Published var brailleMask: BrailleMask = .empty
+    /// Confirmed pedestrian signal state across the street, nil when no signal is tracked.
+    @Published var pedestrianSignal: ActivePedestrianSignal?
     /// True once live frames are actually being analyzed (false while the camera starts).
     @Published var isLiveAnalysisRunning = false
     /// The camera cannot be used at all: access was denied, or is restricted on this device.
@@ -127,6 +129,9 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     private var brailleSegmenter: BrailleBlockSegmenter?
     private var brailleSegmenterFailed = false
     private let brailleTracker = BrailleBlockTracker()
+    private let signalTracker = PedestrianSignalTracker()
+    private var lastSignalRect: CGRect?
+    private var lastSignalSeenAt: TimeInterval = -.infinity
     private var lastLiveAnalysisTime: TimeInterval = 0
     private var loggedFirstDepthFrame = false
     private var lastLiveGuideTime: TimeInterval = 0
@@ -199,6 +204,9 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             self.sceneAnalyzer.reset()
             self.traceRecorder?.note("reset", "")
             self.brailleTracker.reset()
+            self.signalTracker.reset()
+            self.lastSignalRect = nil
+            self.lastSignalSeenAt = -.infinity
             self.lastLiveGuideTime = ProcessInfo.processInfo.systemUptime
             self.displayedRiskScore = 0
         }
@@ -212,6 +220,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             latestLiveRiskScore = 0
             liveBoxes = []
             brailleMask = .empty
+            pedestrianSignal = nil
             hapticManager.stopRepeatingPulses()
         case .textDescription:
             latestDetectedText = nil
@@ -220,6 +229,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             latestLiveRiskScore = 0
             liveBoxes = []
             brailleMask = .empty
+            pedestrianSignal = nil
             startOCRPulses(.searching)
         }
 
@@ -550,6 +560,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         latestLiveRiskScore = 0
         liveBoxes = []
         brailleMask = .empty
+        pedestrianSignal = nil
         if currentMode == .textDescription {
             liveOCRStatus = .unavailable
         }
@@ -560,6 +571,9 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             self.sceneAnalyzer.reset()
             self.traceRecorder?.note("reset", "")
             self.brailleTracker.reset()
+            self.signalTracker.reset()
+            self.lastSignalRect = nil
+            self.lastSignalSeenAt = -.infinity
         }
         hapticManager.play(.cameraStopped)
         announceCameraProblem(message)
@@ -766,6 +780,35 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             walkingSpeed: speed, focalLength: focalLength, cameraYaw: yaw
         )
 
+        // Pedestrian crosswalk signal (vertical red/green housing ahead): critical collision/stop
+        // warnings speak first without delay; otherwise a signal state change leads the announcement.
+        let mainSignal = PedestrianSignalReader.mainSignal(
+            in: detections,
+            frameWidth: Double(frameSize.width),
+            frameHeight: Double(frameSize.height)
+        )
+        let lamp = mainSignal.map {
+            PedestrianSignalReader.read(in: frame, box: $0.bbox, context: detector.context, colorSpace: detector.colorSpace)
+        }
+        let canSpeakSignal = !result.isStopWarning && result.voiceUrgency < .critical
+        var signalCommit: PedestrianSignalTracker.Commit?
+        if let signalNews = signalTracker.update(lamp: lamp, now: now, canSpeak: canSpeakSignal) {
+            result.prependSignalAnnouncement(signalNews.message)
+            signalCommit = signalTracker.lastCommit
+        }
+        if let mainSignal {
+            lastSignalRect = normalizedRect(for: mainSignal.bbox, imageSize: frameSize)
+            lastSignalSeenAt = now
+        }
+        let activeSignal: ActivePedestrianSignal? = {
+            guard let visual = signalTracker.visualState,
+                  let rect = lastSignalRect,
+                  now - lastSignalSeenAt <= riskDisplayHold else {
+                return nil
+            }
+            return ActivePedestrianSignal(state: visual, rect: rect)
+        }()
+
         // Supplementary: a failed frame just leaves the highlight empty.
         let brailleMask = (try? loadBrailleSegmenterIfNeeded()?.segment(in: frame)) ?? .empty
         // Urgent warnings go first; the braille sentence waits for a calmer frame.
@@ -784,7 +827,16 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             )
         }
         published = true
-        publishLiveResult(result, brailleMask: brailleMask, brailleCommit: brailleCommit, frameSize: frameSize, now: now, capturedAt: capturedAt)
+        publishLiveResult(
+            result,
+            brailleMask: brailleMask,
+            brailleCommit: brailleCommit,
+            activeSignal: activeSignal,
+            signalCommit: signalCommit,
+            frameSize: frameSize,
+            now: now,
+            capturedAt: capturedAt
+        )
     }
 
     private func loadBrailleSegmenterIfNeeded() -> BrailleBlockSegmenter? {
@@ -829,6 +881,8 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         _ result: LiveSceneResult,
         brailleMask: BrailleMask,
         brailleCommit: BrailleBlockTracker.Commit?,
+        activeSignal: ActivePedestrianSignal?,
+        signalCommit: PedestrianSignalTracker.Commit?,
         frameSize: CGSize,
         now: TimeInterval,
         capturedAt: TimeInterval
@@ -840,11 +894,26 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         let shouldClearGuide = !hasNewGuide && now - lastLiveGuideTime > liveGuideDisplayDuration
         // Ranked by what is shown, so a capped object beside the path never hides one in it.
         let shown = stableSorted(result.detections) { GuidanceRules.displayRisk($0) > GuidanceRules.displayRisk($1) }
-        let boxes = makeLiveBoxes(from: shown, imageSize: frameSize)
+        var boxes = makeLiveBoxes(from: shown, imageSize: frameSize)
+        // If no higher-risk obstacle box is highlighted, highlight the tracked pedestrian signal in the reticle.
+        if let activeSignal, boxes.first.map({ $0.riskScore < max(55, activeSignal.state.minimumDisplayRisk) }) ?? true {
+            let sigRisk = max(55, activeSignal.state.minimumDisplayRisk)
+            boxes = [
+                LiveGuidanceBox(
+                    rect: activeSignal.rect,
+                    riskScore: sigRisk,
+                    label: activeSignal.state.badgeText,
+                    positionLabel: "정면",
+                    distanceText: nil
+                ),
+            ]
+        }
         let primaryDetection = shown.first
-        // A close obstacle shows as a warning (within 1.5 m) or danger (within 1 m).
+        // A close obstacle shows as a warning (within 1.5 m) or danger (within 1 m);
+        // a red or flashing pedestrian signal also raises the display floor so it never shows as CLEAR.
         let obstacleRisk = result.closeObstacle.map { $0.distance < 1.0 ? 90 : 70 } ?? 0
-        let riskScore = max(primaryDetection.map(GuidanceRules.displayRisk) ?? 0, obstacleRisk)
+        let signalRisk = activeSignal?.state.minimumDisplayRisk ?? 0
+        let riskScore = max(max(primaryDetection.map(GuidanceRules.displayRisk) ?? 0, obstacleRisk), signalRisk)
         if riskScore >= displayedRiskScore || now - displayedRiskTime > riskDisplayHold {
             displayedRiskScore = riskScore
             displayedRiskTime = now
@@ -856,13 +925,16 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         let spoken = result.voiceGuide
         let forget = {
             self.traceRecorder?.note("drop", spoken)
-            guard token != nil || brailleCommit != nil else { return }
+            guard token != nil || brailleCommit != nil || signalCommit != nil else { return }
             self.videoQueue.async {
                 if let token {
                     self.sceneAnalyzer.forget(token)
                 }
                 if let brailleCommit {
                     self.brailleTracker.rollback(brailleCommit)
+                }
+                if let signalCommit {
+                    self.signalTracker.rollback(signalCommit)
                 }
             }
         }
@@ -907,6 +979,9 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             self.liveBoxes = boxes
             if self.brailleMask != brailleMask {
                 self.brailleMask = brailleMask
+            }
+            if self.pedestrianSignal != activeSignal {
+                self.pedestrianSignal = activeSignal
             }
 
             #if DEBUG

@@ -23,11 +23,11 @@ fi
 
 echo "=== [2/3] Running headless Core ML + Swift Guidance E2E Video Simulation ==="
 "$REPO_ROOT/frontend/IOS_Swift/Tools/VideoSim/simulate.sh" "$VIDEO" \
-    --scene-cuts 4,8,12 \
+    --scene-cuts 4,8,12,16 \
     --out-video "$OUT_DIR/sim_walk_annotated.mp4" \
     --out-json "$OUT_DIR/sim_walk_report.json" \
-    --expect-classes person,bollard,barricade,car,pole \
-    --min-speeches 3
+    --expect-classes person,bollard,barricade,car,pole,traffic_light \
+    --min-speeches 4
 
 echo ""
 echo "=== [3/3] Running Live iOS Simulator UI + Virtual Camera E2E Verification ==="
@@ -84,13 +84,15 @@ if [ "$READY" -ne 1 ]; then
     exit 1
 fi
 
-# Capture live UI across 3 distinct walking scenes (16s reel: 0-4s, 4-8s, 8-12s, 12-16s)
+# Capture live UI across 4 distinct walking & crosswalk scenes (20s reel: 0-4, 4-8, 8-12, 12-16, 16-20s)
 sleep 2.2
 xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/sim_screen_1_pedestrian.png"
 sleep 4.0
 xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/sim_screen_2_barricade.png"
 sleep 7.2
 xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/sim_screen_3_traffic_cone.png"
+sleep 3.2
+xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/sim_screen_4_red_signal.png"
 
 LOG_FILE="$OUT_DIR/simulator_console.log"
 xcrun simctl spawn "$SIM_UDID" log show --last 25s --style compact --predicate 'process == "Gilnun"' 2>/dev/null \
@@ -110,4 +112,4 @@ echo ""
 echo "[PASS] Simulator E2E verification succeeded!"
 echo "  - Annotated video: $OUT_DIR/sim_walk_annotated.mp4"
 echo "  - JSON report:     $OUT_DIR/sim_walk_report.json"
-echo "  - Screenshots:     $OUT_DIR/sim_screen_1_pedestrian.png, sim_screen_2_barricade.png, sim_screen_3_traffic_cone.png"
+echo "  - Screenshots:     $OUT_DIR/sim_screen_1_pedestrian.png, sim_screen_2_barricade.png, sim_screen_3_traffic_cone.png, sim_screen_4_red_signal.png"

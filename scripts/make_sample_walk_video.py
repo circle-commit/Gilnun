@@ -34,6 +34,8 @@ SEGMENTS = [
     ("test_images/Bbox_0170_MP_SEL_031192.jpg", 4.0, 1.05, 1.55, 0.36, 0.68),
     # Bout 4: Approaching movable_signage (입간판) and pedestrian
     ("test_images/Bbox_0221_MP_SEL_037129.jpg", 4.0, 1.00, 1.45, 0.44, 0.44),
+    # Bout 5: Night-time Korean crosswalk with lit RED pedestrian signal across the street
+    ("test_images/Bbox_0110_MP_SEL_013485.jpg", 4.0, 1.00, 1.18, 0.42, 0.36),
 ]
 
 

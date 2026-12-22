@@ -40,6 +40,10 @@ runDetectorTests(
     goldenURL: URL(fileURLWithPath: arguments[3]),
     repoRoot: URL(fileURLWithPath: arguments[4])
 )
+runPedestrianSignalTests(
+    modelURL: URL(fileURLWithPath: arguments[2]),
+    repoRoot: URL(fileURLWithPath: arguments[4])
+)
 runBrailleSegmenterTests(
     modelURL: URL(fileURLWithPath: arguments[5]),
     goldenURL: URL(fileURLWithPath: arguments[6]),

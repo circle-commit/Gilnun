@@ -76,8 +76,8 @@ nonisolated final class ObjectDetector {
     private let labels: [String]
     private let inputWidth: Int
     private let inputHeight: Int
-    private let context = CIContext(options: [.cacheIntermediates: false])
-    private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    let context = CIContext(options: [.cacheIntermediates: false])
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
     private let padColor: CIImage
     private var inputBuffer: CVPixelBuffer?
 

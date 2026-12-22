@@ -5,7 +5,7 @@ nonisolated struct LiveSceneResult {
     /// Sentence to speak now; empty when nothing new is worth announcing.
     var voiceGuide: String
     /// Highest risk level among the announced objects, used to decide whether to interrupt speech.
-    let voiceUrgency: RiskLevel
+    var voiceUrgency: RiskLevel
     /// Detections sorted by guidance priority (riskiest first).
     let detections: [SceneDetection]
     /// Anything solid in the walking path within reach, from LiDAR depth.
@@ -33,6 +33,26 @@ nonisolated struct LiveSceneResult {
     }
 
     static let empty = LiveSceneResult(voiceGuide: "", voiceUrgency: .low, detections: [])
+
+    /// Places a confirmed pedestrian-signal state change at the front of the spoken guidance and
+    /// elevates urgency to at least `.high`, replacing a redundant generic "신호등이 있어요" sentence
+    /// when nothing else was announced.
+    mutating func prependSignalAnnouncement(_ message: String) {
+        let trimmed = voiceGuide.trimmingCharacters(in: .whitespaces)
+        let isRedundantGenericLightOnly = !trimmed.isEmpty
+            && trimmed.contains("신호등")
+            && !trimmed.contains(". ")
+        if trimmed.isEmpty || isRedundantGenericLightOnly {
+            voiceGuide = message
+        } else {
+            voiceGuide = "\(message) \(trimmed)"
+        }
+        voiceUrgency = max(voiceUrgency, .high)
+        if var plain = withoutCrossing {
+            plain.urgency = max(plain.urgency, .high)
+            withoutCrossing = plain
+        }
+    }
 }
 
 /// Turns detector output into prioritized detections and spoken guidance.

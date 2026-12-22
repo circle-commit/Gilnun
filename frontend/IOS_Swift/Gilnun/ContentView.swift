@@ -225,9 +225,20 @@ struct ContentView: View {
                         .frame(height: 2)
                 }
 
-                // 2. Massive Hero Typography Zone (+ Settings button if camera permission is off)
+                // 2. Massive Hero Typography Zone (+ Pedestrian signal pill & Settings button)
                 VStack(alignment: .leading, spacing: 10) {
                     Spacer(minLength: 4)
+
+                    if let signal = cam.pedestrianSignal, !cam.isCameraDenied, cam.cameraStopMessage == nil {
+                        Text(signal.state.badgeText)
+                            .font(.subheadline.weight(.black))
+                            .tracking(0.4)
+                            .foregroundStyle(effectiveSurface)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(effectiveInk, ignoresSafeAreaEdges: [])
+                            .accessibilityLabel("보행 신호 상태: \(signal.state.heroHeadline)")
+                    }
 
                     Text(copy.giant)
                         .font(.system(size: 44, weight: .black))
@@ -470,6 +481,15 @@ struct ContentView: View {
     private var liveMetricBadge: String {
         if cam.isCameraDenied { return "OFF" }
         if cam.cameraStopMessage != nil { return "PAUSED" }
+        if let signal = cam.pedestrianSignal,
+           primaryBox == nil || primaryBox?.label == signal.state.badgeText {
+            switch signal.state {
+            case .red:           return "WAIT · RED"
+            case .flashingGreen: return "WAIT · BLINK"
+            case .freshGreen:    return "WALK · CHECK"
+            case .midPhaseGreen: return "WALK · CAUTION"
+            }
+        }
         if let box = primaryBox {
             if let dist = box.distanceText {
                 return "\(box.positionLabel) · \(dist.uppercased())"
@@ -507,6 +527,10 @@ struct ContentView: View {
                 [$0.label, $0.positionLabel, $0.distanceText].compactMap { $0 }.joined(separator: " · ")
             } ?? statusText
             return (Self.trimPeriod(p.headline), subMeta)
+        }
+        if let signal = cam.pedestrianSignal,
+           primaryBox == nil || primaryBox?.label == signal.state.badgeText {
+            return (signal.state.heroHeadline, signal.state.heroSubtitle)
         }
         if let box = primaryBox {
             let meta = [box.positionLabel, box.distanceText].compactMap { $0 }.joined(separator: " · ")
@@ -610,7 +634,7 @@ private struct BrutalistReticleOverlay: View {
                     let visible = aspectFillRect(box.rect, image: imageSize, view: geo.size).intersection(bounds)
                     if !visible.isNull, visible.width > 10, visible.height > 10 {
                         let color = Severity(riskScore: box.riskScore).reticleColor
-                        reticle(for: box, rect: visible, color: color)
+                        reticle(for: box, rect: visible, viewHeight: geo.size.height, color: color)
                     }
                 }
             }
@@ -622,8 +646,9 @@ private struct BrutalistReticleOverlay: View {
     }
 
     @ViewBuilder
-    private func reticle(for box: LiveGuidanceBox, rect r: CGRect, color: Color) -> some View {
+    private func reticle(for box: LiveGuidanceBox, rect r: CGRect, viewHeight: CGFloat, color: Color) -> some View {
         let tagAbove = r.minY > 76
+        let tagY = tagAbove ? (r.minY - 26) : min(max(0, viewHeight - 28), max(54, r.maxY + 6))
         let tagText = [box.label, box.positionLabel, box.distanceText].compactMap { $0 }.joined(separator: " · ")
 
         ZStack(alignment: .topLeading) {
@@ -656,7 +681,7 @@ private struct BrutalistReticleOverlay: View {
                 .padding(.vertical, 4)
                 .background(color, ignoresSafeAreaEdges: [])
                 .fixedSize()
-                .offset(x: max(8, r.minX), y: tagAbove ? r.minY - 26 : r.minY + 6)
+                .offset(x: max(8, r.minX), y: tagY)
         }
     }
 }
