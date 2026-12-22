@@ -8,6 +8,8 @@ nonisolated struct LiveSceneResult {
     var voiceUrgency: RiskLevel
     /// Detections sorted by guidance priority (riskiest first).
     let detections: [SceneDetection]
+    /// `voiceGuide` broken into individual sentences, each panned toward its object's horizontal angle.
+    var sentences: [SpokenSentence] = []
     /// Anything solid in the walking path within reach, from LiDAR depth.
     var closeObstacle: CloseObstacle?
     /// The sentence starts with a warning to stop for an obstacle within a meter.
@@ -37,20 +39,39 @@ nonisolated struct LiveSceneResult {
     /// Places a confirmed pedestrian-signal state change at the front of the spoken guidance and
     /// elevates urgency to at least `.high`, replacing a redundant generic "신호등이 있어요" sentence
     /// when nothing else was announced.
-    mutating func prependSignalAnnouncement(_ message: String) {
+    mutating func prependSignalAnnouncement(_ message: String, pan: Float = 0) {
         let trimmed = voiceGuide.trimmingCharacters(in: .whitespaces)
         let isRedundantGenericLightOnly = !trimmed.isEmpty
             && trimmed.contains("신호등")
             && !trimmed.contains(". ")
+        let signalSentence = SpokenSentence(text: message, pan: pan)
         if trimmed.isEmpty || isRedundantGenericLightOnly {
             voiceGuide = message
+            sentences = [signalSentence]
         } else {
             voiceGuide = "\(message) \(trimmed)"
+            let existing = sentences.isEmpty ? [SpokenSentence(text: trimmed, pan: 0)] : sentences
+            sentences = [signalSentence] + existing
         }
         voiceUrgency = max(voiceUrgency, .high)
         if var plain = withoutCrossing {
             plain.urgency = max(plain.urgency, .high)
             withoutCrossing = plain
+        }
+    }
+
+    /// Appends a supplementary calm sentence (such as braille guide blocks) with its stereo pan.
+    mutating func appendSupplementarySentence(_ message: String, pan: Float) {
+        guard !message.isEmpty else { return }
+        if voiceGuide.isEmpty {
+            voiceGuide = message
+            sentences = [SpokenSentence(text: message, pan: pan)]
+        } else {
+            if sentences.isEmpty {
+                sentences = [SpokenSentence(text: voiceGuide, pan: 0)]
+            }
+            voiceGuide = "\(voiceGuide) \(message)"
+            sentences.append(SpokenSentence(text: message, pan: pan))
         }
     }
 }
@@ -257,14 +278,17 @@ nonisolated final class SceneAnalyzer {
             events = Array(events.prefix(1))
         }
 
-        var sentences = events.map(\.message)
+        var spokenSentences = events.map {
+            SpokenSentence(text: $0.message, pan: SpatialAudio.pan(for: $0.detection.bbox, frameWidth: frameWidth))
+        }
         if let warning {
-            sentences.insert(CloseObstacleTracker.message(for: warning), at: 0)
+            spokenSentences.insert(SpokenSentence(text: CloseObstacleTracker.message(for: warning), pan: 0), at: 0)
         }
         // Within a meter, the sentence standing in for the warning says what the warning says
         // first; the detector's own wording often does not ask the user to stop.
-        if let standIn, standIn.distance < 1.0, !sentences.contains(where: { $0.contains("멈춰") }) {
-            sentences.insert("멈춰 주세요.", at: 0)
+        if let standIn, standIn.distance < 1.0, !spokenSentences.contains(where: { $0.text.contains("멈춰") }) {
+            let leadPan = spokenSentences.first?.pan ?? 0
+            spokenSentences.insert(SpokenSentence(text: "멈춰 주세요.", pan: leadPan), at: 0)
         }
         // The warning, or the sentence that stands in for it, is as urgent as the obstacle:
         // high within 1.5 m, and within a meter a stop warning that outranks other critical speech.
@@ -279,9 +303,10 @@ nonisolated final class SceneAnalyzer {
             ? nil
             : SpeechToken(generation: generation, events: commits, obstacle: obstacleCommit)
         return LiveSceneResult(
-            voiceGuide: sentences.joined(separator: " "),
+            voiceGuide: spokenSentences.map(\.text).joined(separator: " "),
             voiceUrgency: priority.urgency,
             detections: prioritized,
+            sentences: spokenSentences,
             closeObstacle: obstacle,
             isStopWarning: priority.isStopWarning,
             isApproachFollowUp: priority.isApproachFollowUp,

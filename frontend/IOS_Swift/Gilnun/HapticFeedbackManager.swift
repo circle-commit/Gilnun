@@ -6,6 +6,10 @@ enum HapticEvent {
     case modeChanged
     /// The camera stopped or cannot be used, so no guidance comes.
     case cameraStopped
+    /// Urgent collision / `< 1 m` stop / red crosswalk warning during live walking.
+    case liveStopDanger
+    /// High-urgency obstacle or crosswalk signal change during live walking.
+    case liveCaution
 }
 
 enum OCRHapticPulseState {
@@ -39,6 +43,7 @@ final class HapticFeedbackManager: NSObject {
     private let notificationGenerator = UINotificationFeedbackGenerator()
     /// A sharp tap that feels different from the heavy OCR search pulses.
     private let modeChangeGenerator = UIImpactFeedbackGenerator(style: .rigid)
+    private let mediumCautionGenerator = UIImpactFeedbackGenerator(style: .medium)
 
     init(configuration: OCRHapticConfiguration = .standard) {
         self.configuration = configuration
@@ -94,6 +99,10 @@ final class HapticFeedbackManager: NSObject {
             case .modeChanged:
                 self.modeChangeGenerator.impactOccurred(intensity: 1.0)
                 self.modeChangeGenerator.prepare()
+            case .liveStopDanger:
+                self.emitUrgentTripleStopBurst()
+            case .liveCaution:
+                self.emitCautionTwoStepTap()
             }
         }
     }
@@ -135,6 +144,29 @@ final class HapticFeedbackManager: NSObject {
         confirmationGenerator.prepare()
         notificationGenerator.prepare()
         modeChangeGenerator.prepare()
+        mediumCautionGenerator.prepare()
+    }
+
+    /// Rapid triple heavy-rigid-heavy burst + error thump for immediate stop / collision danger.
+    private func emitUrgentTripleStopBurst() {
+        confirmationGenerator.impactOccurred(intensity: 1.0)
+        notificationGenerator.notificationOccurred(.error)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) { [weak self] in
+            self?.modeChangeGenerator.impactOccurred(intensity: 1.0)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+            self?.confirmationGenerator.impactOccurred(intensity: 1.0)
+            self?.prepareGenerators()
+        }
+    }
+
+    /// Medium -> sharp rigid two-step tap for high-priority live obstacle or signal alerts.
+    private func emitCautionTwoStepTap() {
+        mediumCautionGenerator.impactOccurred(intensity: 0.78)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.11) { [weak self] in
+            self?.modeChangeGenerator.impactOccurred(intensity: 1.0)
+            self?.prepareGenerators()
+        }
     }
 
     private func emitStrongDoublePulse() {

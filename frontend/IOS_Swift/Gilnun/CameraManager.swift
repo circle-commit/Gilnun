@@ -130,6 +130,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     private var brailleSegmenterFailed = false
     private let brailleTracker = BrailleBlockTracker()
     private let signalTracker = PedestrianSignalTracker()
+    private var hazardHapticPolicy = LiveHazardHapticPolicy()
     private var lastSignalRect: CGRect?
     private var lastSignalSeenAt: TimeInterval = -.infinity
     private var lastLiveAnalysisTime: TimeInterval = 0
@@ -205,6 +206,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             self.traceRecorder?.note("reset", "")
             self.brailleTracker.reset()
             self.signalTracker.reset()
+            self.hazardHapticPolicy.reset()
             self.lastSignalRect = nil
             self.lastSignalSeenAt = -.infinity
             self.lastLiveGuideTime = ProcessInfo.processInfo.systemUptime
@@ -572,6 +574,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             self.traceRecorder?.note("reset", "")
             self.brailleTracker.reset()
             self.signalTracker.reset()
+            self.hazardHapticPolicy.reset()
             self.lastSignalRect = nil
             self.lastSignalSeenAt = -.infinity
         }
@@ -791,9 +794,11 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             PedestrianSignalReader.read(in: frame, box: $0.bbox, context: detector.context, colorSpace: detector.colorSpace)
         }
         let canSpeakSignal = !result.isStopWarning && result.voiceUrgency < .critical
+        let signalPan = mainSignal.map { SpatialAudio.pan(for: $0.bbox, frameWidth: Double(frameSize.width)) } ?? 0
         var signalCommit: PedestrianSignalTracker.Commit?
-        if let signalNews = signalTracker.update(lamp: lamp, now: now, canSpeak: canSpeakSignal) {
-            result.prependSignalAnnouncement(signalNews.message)
+        let signalNews = signalTracker.update(lamp: lamp, now: now, canSpeak: canSpeakSignal)
+        if let signalNews {
+            result.prependSignalAnnouncement(signalNews.message, pan: signalPan)
             signalCommit = signalTracker.lastCommit
         }
         if let mainSignal {
@@ -815,9 +820,11 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         let canSpeakBraille = result.voiceGuide.isEmpty || result.voiceUrgency < .high
         var brailleCommit: BrailleBlockTracker.Commit?
         if let message = brailleTracker.update(brailleMask, now: now, canSpeak: canSpeakBraille) {
-            result.voiceGuide = [result.voiceGuide, message].filter { !$0.isEmpty }.joined(separator: " ")
+            let braillePan = BrailleBlockTracker.position(of: brailleMask).map(SpatialAudio.pan(for:)) ?? 0
+            result.appendSupplementarySentence(message, pan: braillePan)
             brailleCommit = brailleTracker.lastCommit
         }
+        let hazardHaptic = hazardHapticPolicy.evaluate(result: result, signalAnnouncement: signalNews, now: now)
         if let traceRecorder {
             traceRecorder.frame(
                 now: now, capturedAt: capturedAt, frameSize: frameSize, detections: detections,
@@ -833,6 +840,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             brailleCommit: brailleCommit,
             activeSignal: activeSignal,
             signalCommit: signalCommit,
+            hazardHaptic: hazardHaptic,
             frameSize: frameSize,
             now: now,
             capturedAt: capturedAt
@@ -883,6 +891,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         brailleCommit: BrailleBlockTracker.Commit?,
         activeSignal: ActivePedestrianSignal?,
         signalCommit: PedestrianSignalTracker.Commit?,
+        hazardHaptic: LiveHazardHaptic?,
         frameSize: CGSize,
         now: TimeInterval,
         capturedAt: TimeInterval
@@ -955,7 +964,14 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
                     // user; it is said, and the stop notice again after it.
                     let stoppedAt = self.frameWatchdog.stalledSince ?? -.infinity
                     if hasNewGuide, result.voiceUrgency >= .high, stoppedAt - capturedAt < 0.5 {
-                        self.speechManager.speakGuidance(result.voiceGuide, priority: result.speechPriority, onDropped: forget)
+                        if let hazardHaptic {
+                            self.hapticManager.play(hazardHaptic == .stopDanger ? .liveStopDanger : .liveCaution)
+                        }
+                        self.speechManager.speakGuidance(
+                            sentences: result.sentences,
+                            priority: result.speechPriority,
+                            onDropped: forget
+                        )
                         self.speechManager.speakNotice(stopMessage, priority: SpeechPriority(urgency: .medium))
                     } else {
                         forget()
@@ -989,13 +1005,21 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
                 NSLog("[GilnunSim] BOX label=%@ risk=%d", topBox.label, topBox.riskScore)
             }
             #endif
+            if let hazardHaptic {
+                self.hapticManager.play(hazardHaptic == .stopDanger ? .liveStopDanger : .liveCaution)
+            }
             guard hasNewGuide else { return }
             #if DEBUG
             if self.debugVideoFeeder != nil {
-                NSLog("[GilnunSim] GUIDE risk=%d text=%@", displayedRisk, result.voiceGuide)
+                let panLog = result.sentences.map { String(format: "%+.2f", $0.pan) }.joined(separator: ",")
+                NSLog("[GilnunSim] GUIDE risk=%d pan=[%@] text=%@", displayedRisk, panLog, result.voiceGuide)
             }
             #endif
-            self.speechManager.speakGuidance(result.voiceGuide, priority: result.speechPriority, onDropped: forget)
+            self.speechManager.speakGuidance(
+                sentences: result.sentences,
+                priority: result.speechPriority,
+                onDropped: forget
+            )
         }
     }
 

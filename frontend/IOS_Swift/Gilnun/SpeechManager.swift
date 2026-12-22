@@ -1,13 +1,19 @@
 import AVFoundation
 
 final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
-    /// Live guidance and what to call if it is never heard.
+    /// Live guidance sentences (each with its stereo pan) and what to call if never heard.
     private struct Guidance {
-        let text: String
+        let sentences: [SpokenSentence]
         let onDropped: (() -> Void)?
     }
 
     private let synthesizer = AVSpeechSynthesizer()
+    private let audioEngine = AVAudioEngine()
+    private let playerNode = AVAudioPlayerNode()
+    private var connectedSampleRate: Double = 0
+    private var isSpatialPlaying = false
+    private var playbackGeneration: UInt64 = 0
+
     private var silentSpeechWorkItem: DispatchWorkItem?
     private var isSilentSpeaking = false
 
@@ -25,8 +31,12 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private var isCurrentlySpeaking: Bool {
-        Self.isMutedInSimulator ? isSilentSpeaking : synthesizer.isSpeaking
+        if Self.isMutedInSimulator {
+            return isSilentSpeaking
+        }
+        return isSpatialPlaying || synthesizer.isSpeaking
     }
+
     /// Run when a sentence ends, finished or cut off.
     private var finishHandlers: [ObjectIdentifier: () -> Void] = [:]
     /// Run only when a sentence was spoken to its end.
@@ -47,6 +57,9 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     override init() {
         super.init()
         synthesizer.delegate = self
+        if !Self.isMutedInSimulator {
+            audioEngine.attach(playerNode)
+        }
         configureAudioSession()
         NotificationCenter.default.addObserver(
             self,
@@ -59,9 +72,6 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     /// Speaks right away, cutting off anything in progress: what the user asked for, such as
     /// mode announcements and OCR results. Live warnings of high urgency or more may cut it
     /// off in turn.
-    /// - Parameters:
-    ///   - onFinish: run when the sentence ends, finished or cut off.
-    ///   - onHeard: run only when it was spoken to its end.
     func speak(_ text: String, onFinish: (() -> Void)? = nil, onHeard: (() -> Void)? = nil) {
         guard !text.isEmpty else { return }
 
@@ -69,14 +79,17 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
             self.pendingNotice = nil
             self.reportDropped(self.guidanceQueue.clear())
             self.startSpeaking(
-                text, priority: SpeechPriority(urgency: .medium), onFinish: onFinish, onHeard: onHeard, onDropped: nil
+                [SpokenSentence(text: text, pan: 0)],
+                priority: SpeechPriority(urgency: .medium),
+                onFinish: onFinish,
+                onHeard: onHeard,
+                onDropped: nil
             )
         }
     }
 
     /// Speaks a status notice, such as the camera stopping or coming back. It never cuts off
-    /// more urgent speech: it waits for that sentence and plays right after it, however long
-    /// that takes. Live guidance more urgent than `priority` can cut it off; less urgent waits.
+    /// more urgent speech: it waits for that sentence and plays right after it.
     func speakNotice(_ text: String, priority: SpeechPriority, onFinish: (() -> Void)? = nil) {
         guard !text.isEmpty else { return }
 
@@ -87,18 +100,25 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
                 return
             }
             self.pendingNotice = nil
-            self.startSpeaking(text, priority: priority, onFinish: onFinish, onHeard: nil, onDropped: nil, isNotice: true)
+            self.startSpeaking(
+                [SpokenSentence(text: text, pan: 0)],
+                priority: priority,
+                onFinish: onFinish,
+                onHeard: nil,
+                onDropped: nil,
+                isNotice: true
+            )
         }
     }
 
-    /// Takes back status notices that no longer hold (the camera is working again): a waiting
-    /// one is dropped and one being spoken is cut off, so waiting guidance comes next.
+    /// Takes back status notices that no longer hold (the camera is working again).
     func withdrawNotices() {
         DispatchQueue.main.async {
             self.pendingNotice = nil
             if self.speakingNotice != nil, self.isCurrentlySpeaking {
                 let cancelled = self.speakingNotice
                 self.speakingNotice = nil
+                self.playbackGeneration &+= 1
                 if Self.isMutedInSimulator {
                     self.silentSpeechWorkItem?.cancel()
                     self.silentSpeechWorkItem = nil
@@ -108,34 +128,45 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
                     }
                     self.speakWaiting()
                 } else {
-                    self.synthesizer.stopSpeaking(at: .immediate)
+                    self.stopActiveAudio()
+                    if let cancelled {
+                        self.utteranceEnded(cancelled, heard: false)
+                    }
+                    self.speakWaiting()
+                    self.deactivateAudioSessionIfIdle()
                 }
             }
         }
     }
 
-    /// Speaks live guidance without cutting off a sentence of equal or higher priority; less
-    /// urgent guidance waits for the current sentence (see `GuidanceSpeechQueue`).
-    ///
-    /// Guidance that is never heard, because it lost its place in the queue, waited too long
-    /// or was cut off, is reported through `onDropped`, on the main thread, so whatever chose
-    /// it can choose it again.
-    func speakGuidance(_ text: String, priority: SpeechPriority, onDropped: (() -> Void)? = nil) {
-        guard !text.isEmpty else { return }
+    /// Speaks live guidance with stereo panning per sentence (see `SpatialAudio`).
+    func speakGuidance(
+        sentences: [SpokenSentence],
+        priority: SpeechPriority,
+        onDropped: (() -> Void)? = nil
+    ) {
+        let valid = sentences.filter { !$0.text.isEmpty }
+        guard !valid.isEmpty else { return }
 
         DispatchQueue.main.async {
             let playing = self.isCurrentlySpeaking ? self.currentPriority : nil
             let decision = self.guidanceQueue.offer(
-                Guidance(text: text, onDropped: onDropped),
+                Guidance(sentences: valid, onDropped: onDropped),
                 priority: priority,
                 now: Self.now,
                 playing: playing
             )
             self.reportDropped(decision.dropped)
             if decision.speakNow {
-                self.startSpeaking(text, priority: priority, onFinish: nil, onHeard: nil, onDropped: onDropped)
+                self.startSpeaking(valid, priority: priority, onFinish: nil, onHeard: nil, onDropped: onDropped)
             }
         }
+    }
+
+    /// Convenience overload for centered single-string live guidance.
+    func speakGuidance(_ text: String, priority: SpeechPriority, onDropped: (() -> Void)? = nil) {
+        guard !text.isEmpty else { return }
+        speakGuidance(sentences: [SpokenSentence(text: text, pan: 0)], priority: priority, onDropped: onDropped)
     }
 
     func speakGuidance(_ text: String, urgency: RiskLevel) {
@@ -151,6 +182,7 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         DispatchQueue.main.async {
+            guard !self.isSpatialPlaying else { return }
             self.utteranceEnded(utterance, heard: true)
             self.speakWaiting()
             self.deactivateAudioSessionIfIdle()
@@ -159,9 +191,8 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         DispatchQueue.main.async {
+            guard !self.isSpatialPlaying else { return }
             self.utteranceEnded(utterance, heard: false)
-            // Usually another sentence has already started; if the synthesizer stopped by
-            // itself, what waits must not stay stuck.
             self.speakWaiting()
             self.deactivateAudioSessionIfIdle()
         }
@@ -184,28 +215,42 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
 
     /// Lets other apps' audio return to normal volume between prompts.
     private func deactivateAudioSessionIfIdle() {
-        guard !Self.isMutedInSimulator, !synthesizer.isSpeaking else { return }
+        guard !Self.isMutedInSimulator, !isCurrentlySpeaking else { return }
+        if audioEngine.isRunning {
+            audioEngine.pause()
+        }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
+    private func stopActiveAudio() {
+        isSpatialPlaying = false
+        playerNode.stop()
+        synthesizer.stopSpeaking(at: .immediate)
+    }
+
     private func startSpeaking(
-        _ text: String,
+        _ sentences: [SpokenSentence],
         priority: SpeechPriority,
         onFinish: (() -> Void)?,
         onHeard: (() -> Void)?,
         onDropped: (() -> Void)?,
         isNotice: Bool = false
     ) {
+        let joinedText = sentences.map(\.text).joined(separator: " ")
+        guard !joinedText.isEmpty else { return }
+
         let wasSpeaking = isCurrentlySpeaking
+        playbackGeneration &+= 1
+        let generation = playbackGeneration
+
         if Self.isMutedInSimulator {
             silentSpeechWorkItem?.cancel()
             silentSpeechWorkItem = nil
             isSilentSpeaking = false
         } else {
-            synthesizer.stopSpeaking(at: .immediate)
+            stopActiveAudio()
         }
-        // Guidance cut off before its end was not heard. One that already finished has its
-        // didFinish callback on the way and is left to it.
+
         if let cutOff = speakingGuidance {
             speakingGuidance = nil
             if wasSpeaking {
@@ -213,27 +258,27 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
             }
         }
 
-        let utterance = AVSpeechUtterance(string: text)
+        let tokenUtterance = AVSpeechUtterance(string: joinedText)
         if let onFinish {
-            finishHandlers[ObjectIdentifier(utterance)] = onFinish
+            finishHandlers[ObjectIdentifier(tokenUtterance)] = onFinish
         }
         if let onHeard {
-            heardHandlers[ObjectIdentifier(utterance)] = onHeard
+            heardHandlers[ObjectIdentifier(tokenUtterance)] = onHeard
         }
         if let onDropped {
-            speakingGuidance = (utterance, onDropped)
+            speakingGuidance = (tokenUtterance, onDropped)
         }
-        speakingNotice = isNotice ? utterance : nil
+        speakingNotice = isNotice ? tokenUtterance : nil
         currentPriority = priority
 
         if Self.isMutedInSimulator {
             isSilentSpeaking = true
-            let duration = max(1.0, Double(text.count) * 0.11)
+            let duration = max(1.0, Double(joinedText.count) * 0.11)
             let work = DispatchWorkItem { [weak self] in
-                guard let self else { return }
+                guard let self, self.playbackGeneration == generation else { return }
                 self.silentSpeechWorkItem = nil
                 self.isSilentSpeaking = false
-                self.utteranceEnded(utterance, heard: true)
+                self.utteranceEnded(tokenUtterance, heard: true)
                 self.speakWaiting()
             }
             silentSpeechWorkItem = work
@@ -242,11 +287,125 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         }
 
         try? AVAudioSession.sharedInstance().setActive(true)
+
+        let needsSpatialPan = sentences.contains { abs($0.pan) >= 0.03 }
+        if needsSpatialPan, startSpatialPlayback(sentences: sentences, tokenUtterance: tokenUtterance, generation: generation) {
+            return
+        }
+
+        // Centered speech (or fallback if audio engine could not start): use direct AVSpeechSynthesizer.
+        configureUtterance(tokenUtterance, for: joinedText)
+        synthesizer.speak(tokenUtterance)
+    }
+
+    private func configureUtterance(_ utterance: AVSpeechUtterance, for text: String) {
         utterance.rate = 0.48
         utterance.voice = bestVoice(for: voiceLanguage(for: text))
-        // With VoiceOver on, speak in the voice, speed and pitch the user chose there.
         utterance.prefersAssistiveTechnologySettings = true
-        synthesizer.speak(utterance)
+    }
+
+    /// Synthesizes each `SpokenSentence` via `AVSpeechSynthesizer.write` and schedules stereo-panned
+    /// Float32 PCM buffers onto `AVAudioPlayerNode` so left/right hazards sound from their direction.
+    private func startSpatialPlayback(
+        sentences: [SpokenSentence],
+        tokenUtterance: AVSpeechUtterance,
+        generation: UInt64
+    ) -> Bool {
+        isSpatialPlaying = true
+        synthesizeSpatialSentence(at: 0, sentences: sentences, tokenUtterance: tokenUtterance, generation: generation)
+        return isSpatialPlaying
+    }
+
+    private func synthesizeSpatialSentence(
+        at index: Int,
+        sentences: [SpokenSentence],
+        tokenUtterance: AVSpeechUtterance,
+        generation: UInt64
+    ) {
+        guard playbackGeneration == generation else { return }
+        guard index < sentences.count else {
+            isSpatialPlaying = false
+            utteranceEnded(tokenUtterance, heard: true)
+            speakWaiting()
+            deactivateAudioSessionIfIdle()
+            return
+        }
+
+        let sentence = sentences[index]
+        let partUtterance = AVSpeechUtterance(string: sentence.text)
+        configureUtterance(partUtterance, for: sentence.text)
+
+        var scheduledBuffers = 0
+        var completedBuffers = 0
+        var finishedWriting = false
+
+        func checkSentenceComplete() {
+            guard playbackGeneration == generation, finishedWriting, completedBuffers >= scheduledBuffers else { return }
+            synthesizeSpatialSentence(at: index + 1, sentences: sentences, tokenUtterance: tokenUtterance, generation: generation)
+        }
+
+        synthesizer.write(partUtterance) { [weak self] audioBuffer in
+            guard let self else { return }
+            guard let pcm = audioBuffer as? AVAudioPCMBuffer else { return }
+
+            if pcm.frameLength == 0 {
+                DispatchQueue.main.async {
+                    guard self.playbackGeneration == generation else { return }
+                    finishedWriting = true
+                    checkSentenceComplete()
+                }
+                return
+            }
+
+            guard let stereo = SpatialAudio.makePannedStereoBuffer(from: pcm, pan: sentence.pan) else { return }
+            let sr = stereo.format.sampleRate
+
+            DispatchQueue.main.async {
+                guard self.playbackGeneration == generation else { return }
+                guard self.ensurePlayerConnected(sampleRate: sr) else {
+                    // Graceful fallback to centered system speech if audio engine refuses to start.
+                    self.stopActiveAudio()
+                    self.configureUtterance(tokenUtterance, for: tokenUtterance.speechString)
+                    self.synthesizer.speak(tokenUtterance)
+                    return
+                }
+                scheduledBuffers += 1
+                self.playerNode.scheduleBuffer(stereo) { [weak self] in
+                    DispatchQueue.main.async {
+                        guard let self, self.playbackGeneration == generation else { return }
+                        completedBuffers += 1
+                        checkSentenceComplete()
+                    }
+                }
+                if !self.playerNode.isPlaying {
+                    self.playerNode.play()
+                }
+            }
+        }
+    }
+
+    private func ensurePlayerConnected(sampleRate: Double) -> Bool {
+        guard sampleRate > 0 else { return false }
+        if connectedSampleRate != sampleRate {
+            guard let stereoFormat = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2) else {
+                return false
+            }
+            playerNode.stop()
+            if audioEngine.isRunning {
+                audioEngine.stop()
+            }
+            audioEngine.disconnectNodeOutput(playerNode)
+            audioEngine.connect(playerNode, to: audioEngine.mainMixerNode, format: stereoFormat)
+            connectedSampleRate = sampleRate
+        }
+        if !audioEngine.isRunning {
+            do {
+                try audioEngine.start()
+            } catch {
+                return false
+            }
+        }
+        return true
     }
 
     private func utteranceEnded(_ utterance: AVSpeechUtterance, heard: Bool) {
@@ -270,8 +429,6 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         }
     }
 
-    /// Nothing is playing any more: a waiting notice goes first, unless the waiting guidance is
-    /// more urgent than it; the notice then waits for that guidance too.
     private func speakWaiting() {
         guard !isCurrentlySpeaking else { return }
 
@@ -281,7 +438,14 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
             } ?? false
             if !guidanceFirst {
                 pendingNotice = nil
-                startSpeaking(notice.text, priority: notice.priority, onFinish: notice.onFinish, onHeard: nil, onDropped: nil, isNotice: true)
+                startSpeaking(
+                    [SpokenSentence(text: notice.text, pan: 0)],
+                    priority: notice.priority,
+                    onFinish: notice.onFinish,
+                    onHeard: nil,
+                    onDropped: nil,
+                    isNotice: true
+                )
                 return
             }
         }
@@ -289,7 +453,13 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         let next = guidanceQueue.next(now: Self.now)
         reportDropped(next.dropped)
         if let entry = next.speak {
-            startSpeaking(entry.item.text, priority: entry.priority, onFinish: nil, onHeard: nil, onDropped: entry.item.onDropped)
+            startSpeaking(
+                entry.item.sentences,
+                priority: entry.priority,
+                onFinish: nil,
+                onHeard: nil,
+                onDropped: entry.item.onDropped
+            )
         }
     }
 
@@ -303,8 +473,6 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         ProcessInfo.processInfo.systemUptime
     }
 
-    /// Prefers premium, then enhanced voices downloaded in Settings > Accessibility >
-    /// Spoken Content > Voices; the built-in compact voice sounds noticeably robotic.
     private func bestVoice(for language: String) -> AVSpeechSynthesisVoice? {
         if let identifier = voiceIdentifiers[language], let voice = AVSpeechSynthesisVoice(identifier: identifier) {
             return voice
