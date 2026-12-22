@@ -20,6 +20,7 @@ xcrun swiftc -swift-version 5 -default-isolation MainActor -O \
     "$APP_DIR/SceneDetection.swift" \
     "$APP_DIR/DepthMap.swift" \
     "$APP_DIR/CloseObstacle.swift" \
+    "$APP_DIR/GroundDropOff.swift" \
     "$APP_DIR/ApproachTracker.swift" \
     "$APP_DIR/WalkingSpeedEstimator.swift" \
     "$APP_DIR/CameraYawTracker.swift" \
@@ -40,6 +41,7 @@ xcrun swiftc -swift-version 5 -default-isolation MainActor -O \
     "$TESTS_DIR/DetectorTests.swift" \
     "$TESTS_DIR/DepthTests.swift" \
     "$TESTS_DIR/ObstacleTests.swift" \
+    "$TESTS_DIR/DropOffTests.swift" \
     "$TESTS_DIR/TextAimingTests.swift" \
     "$TESTS_DIR/BrailleTests.swift" \
     "$TESTS_DIR/SpeechQueueTests.swift" \

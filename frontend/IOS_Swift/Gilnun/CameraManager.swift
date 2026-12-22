@@ -30,6 +30,8 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     @Published var brailleMask: BrailleMask = .empty
     /// Confirmed pedestrian signal state across the street, nil when no signal is tracked.
     @Published var pedestrianSignal: ActivePedestrianSignal?
+    /// Downward step, curb drop, or descending staircase detected ahead by LiDAR.
+    @Published var activeDropOff: GroundDropOff?
     /// True once live frames are actually being analyzed (false while the camera starts).
     @Published var isLiveAnalysisRunning = false
     /// The camera cannot be used at all: access was denied, or is restricted on this device.
@@ -223,6 +225,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             liveBoxes = []
             brailleMask = .empty
             pedestrianSignal = nil
+            activeDropOff = nil
             hapticManager.stopRepeatingPulses()
         case .textDescription:
             latestDetectedText = nil
@@ -232,6 +235,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             liveBoxes = []
             brailleMask = .empty
             pedestrianSignal = nil
+            activeDropOff = nil
             startOCRPulses(.searching)
         }
 
@@ -563,6 +567,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         liveBoxes = []
         brailleMask = .empty
         pedestrianSignal = nil
+        activeDropOff = nil
         if currentMode == .textDescription {
             liveOCRStatus = .unavailable
         }
@@ -921,8 +926,9 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         // A close obstacle shows as a warning (within 1.5 m) or danger (within 1 m);
         // a red or flashing pedestrian signal also raises the display floor so it never shows as CLEAR.
         let obstacleRisk = result.closeObstacle.map { $0.distance < 1.0 ? 90 : 70 } ?? 0
+        let dropOffRisk = result.groundDropOff?.displayRisk ?? 0
         let signalRisk = activeSignal?.state.minimumDisplayRisk ?? 0
-        let riskScore = max(max(primaryDetection.map(GuidanceRules.displayRisk) ?? 0, obstacleRisk), signalRisk)
+        let riskScore = max(max(primaryDetection.map(GuidanceRules.displayRisk) ?? 0, obstacleRisk), max(signalRisk, dropOffRisk))
         if riskScore >= displayedRiskScore || now - displayedRiskTime > riskDisplayHold {
             displayedRiskScore = riskScore
             displayedRiskTime = now
@@ -998,6 +1004,9 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             }
             if self.pedestrianSignal != activeSignal {
                 self.pedestrianSignal = activeSignal
+            }
+            if self.activeDropOff != result.groundDropOff {
+                self.activeDropOff = result.groundDropOff
             }
 
             #if DEBUG

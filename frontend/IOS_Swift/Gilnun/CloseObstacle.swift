@@ -58,7 +58,7 @@ nonisolated enum CloseObstacleDetector {
             z: forward.x * down.y - forward.y * down.x
         )
 
-        var pathHeights: [Double] = []
+        var pathPoints: [(distance: Double, height: Double)] = []
         var nearPoints: [(distance: Double, height: Double)] = []
         for row in 0..<depth.height {
             let rayY = (Double(row) + 0.5 - intrinsics.cy) / intrinsics.fy
@@ -77,7 +77,7 @@ nonisolated enum CloseObstacleDetector {
 
                 let height = -(point.x * down.x + point.y * down.y + point.z * down.z)
                 if ahead <= 4.0 {
-                    pathHeights.append(height)
+                    pathPoints.append((ahead, height))
                 }
                 if ahead <= range {
                     nearPoints.append((ahead, height))
@@ -85,14 +85,17 @@ nonisolated enum CloseObstacleDetector {
             }
         }
 
-        // The ground is the lowest surface in the path; without it in view, assume chest height.
+        // The ground is the lowest surface on the user's current walking level. When descending
+        // stairs or a sunken street lie ahead, far points drop well below the user's feet, so
+        // measure the floor from the closest quarter of visible ground-level points first.
         var cameraHeight = defaultCameraHeight
-        if pathHeights.count >= 20 {
-            pathHeights.sort()
-            let lowest = pathHeights[pathHeights.count / 20]
-            if lowest < -0.5 && lowest > -2.0 {
-                cameraHeight = -lowest
-            }
+        let floorCandidates = pathPoints.filter { $0.height < -0.5 && $0.height > -2.0 }
+        if floorCandidates.count >= 20 {
+            let byDistance = floorCandidates.sorted { $0.distance < $1.distance }
+            let nearSliceCount = max(20, byDistance.count / 4)
+            let nearHeights = byDistance.prefix(nearSliceCount).map(\.height).sorted()
+            let lowest = nearHeights[nearHeights.count / 20]
+            cameraHeight = -lowest
         }
 
         let groundTop = -cameraHeight + groundClearance

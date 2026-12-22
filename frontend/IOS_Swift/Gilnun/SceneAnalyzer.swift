@@ -12,6 +12,8 @@ nonisolated struct LiveSceneResult {
     var sentences: [SpokenSentence] = []
     /// Anything solid in the walking path within reach, from LiDAR depth.
     var closeObstacle: CloseObstacle?
+    /// A downward step, curb drop, or descending staircase ahead, from LiDAR depth.
+    var groundDropOff: GroundDropOff?
     /// The sentence starts with a warning to stop for an obstacle within a meter.
     var isStopWarning = false
     /// It says that what the sentence before named is now coming at the user in the walking line.
@@ -121,6 +123,7 @@ nonisolated final class SceneAnalyzer {
         fileprivate let generation: Int
         fileprivate let events: [GuidanceEventTracker.Commit]
         fileprivate let obstacle: CloseObstacleTracker.Commit?
+        fileprivate let dropOff: GroundDropOffTracker.Commit?
     }
 
     /// Boxes smaller than 1% of the frame are ignored.
@@ -129,6 +132,7 @@ nonisolated final class SceneAnalyzer {
     private let approachTracker = ApproachTracker(minGrowthRatio: 1.28)
     private let eventTracker: GuidanceEventTracker
     private let obstacleTracker = CloseObstacleTracker()
+    private let dropOffTracker = GroundDropOffTracker()
     /// Changes on every reset, so tokens from before it are ignored.
     private var generation = 0
 
@@ -141,6 +145,7 @@ nonisolated final class SceneAnalyzer {
         approachTracker.reset()
         eventTracker.reset()
         obstacleTracker.reset()
+        dropOffTracker.reset()
     }
 
     /// The sentence was never heard: the speech queue dropped it or something cut it off.
@@ -154,6 +159,9 @@ nonisolated final class SceneAnalyzer {
         }
         if let obstacle = token.obstacle {
             obstacleTracker.rollback(obstacle)
+        }
+        if let dropOff = token.dropOff {
+            dropOffTracker.rollback(dropOff)
         }
     }
 
@@ -232,10 +240,15 @@ nonisolated final class SceneAnalyzer {
         let prioritized = GuidanceRules.enrichAndPrioritize(detections)
 
         var obstacle: CloseObstacle?
+        var dropOff: GroundDropOff?
         if let depth, let gravity {
             obstacle = CloseObstacleDetector.find(in: depth, gravity: gravity)
+            dropOff = GroundDropOffDetector.find(in: depth, gravity: gravity)
         }
         var events = prioritized.isEmpty ? [] : eventTracker.chooseEvents(prioritized, now: now, limit: 2)
+
+        let dropWarning = dropOffTracker.update(dropOff, now: now)
+        let dropCommit = dropWarning == nil ? nil : dropOffTracker.lastCommit
 
         // The detector's guidance names the obstacle when a sentence placing it in front of
         // the user is chosen now, or was announced when it was about as close. That sentence
@@ -261,28 +274,34 @@ nonisolated final class SceneAnalyzer {
             _ = obstacleTracker.update(nil, now: now)
         }
 
-        guard !prioritized.isEmpty || obstacle != nil else {
+        guard !prioritized.isEmpty || obstacle != nil || dropOff != nil else {
             // Nothing to say, but the tracker still holds a walking direction (for the trace).
             var empty = LiveSceneResult.empty
             empty.walkingHeading = approachTracker.currentHeading
             return empty
         }
 
-        // A spoken warning leaves room for one more sentence, so the speech stays short.
-        if warning != nil && events.count > 1 {
-            for extra in events.dropFirst().reversed() {
+        // A spoken depth warning leaves room for at most one detector sentence, so speech stays short.
+        let depthWarningCount = (warning != nil ? 1 : 0) + (dropWarning != nil ? 1 : 0)
+        let maxDetectorEvents = max(0, 2 - depthWarningCount)
+        if events.count > maxDetectorEvents {
+            for extra in events.dropFirst(maxDetectorEvents).reversed() {
                 if let commit = extra.commit {
                     eventTracker.rollback(commit)
                 }
             }
-            events = Array(events.prefix(1))
+            events = Array(events.prefix(maxDetectorEvents))
         }
 
         var spokenSentences = events.map {
             SpokenSentence(text: $0.message, pan: SpatialAudio.pan(for: $0.detection.bbox, frameWidth: frameWidth))
         }
+        if let dropWarning {
+            spokenSentences.insert(SpokenSentence(text: GroundDropOffTracker.message(for: dropWarning), pan: 0), at: 0)
+        }
         if let warning {
-            spokenSentences.insert(SpokenSentence(text: CloseObstacleTracker.message(for: warning), pan: 0), at: 0)
+            let insertAt = (dropWarning != nil && dropWarning!.distance < warning.distance) ? 1 : 0
+            spokenSentences.insert(SpokenSentence(text: CloseObstacleTracker.message(for: warning), pan: 0), at: min(insertAt, spokenSentences.count))
         }
         // Within a meter, the sentence standing in for the warning says what the warning says
         // first; the detector's own wording often does not ask the user to stop.
@@ -293,21 +312,35 @@ nonisolated final class SceneAnalyzer {
         // The warning, or the sentence that stands in for it, is as urgent as the obstacle:
         // high within 1.5 m, and within a meter a stop warning that outranks other critical speech.
         let urgentObstacle = warning ?? standIn
+        let obstacleUrgency = urgentObstacle.map { $0.distance < 1.0 ? RiskLevel.critical : .high }
+        let dropUrgency = dropWarning.map { ($0.distance < 1.2 || ($0.kind == .stairsDown && $0.distance < 1.8)) ? RiskLevel.critical : .high }
+        let combinedDepthUrgency: RiskLevel? = {
+            switch (obstacleUrgency, dropUrgency) {
+            case let (a?, b?): return max(a, b)
+            case let (a?, nil): return a
+            case let (nil, b?): return b
+            case (nil, nil): return nil
+            }
+        }()
+        let isDepthStop = (urgentObstacle.map { $0.distance < 1.0 } ?? false)
+            || (dropWarning.map { $0.distance < 1.2 } ?? false)
+
         let priority = SpeechPriority(
             events: events,
-            obstacleUrgency: urgentObstacle.map { $0.distance < 1.0 ? .critical : .high },
-            isStopWarning: urgentObstacle.map { $0.distance < 1.0 } ?? false
+            obstacleUrgency: combinedDepthUrgency,
+            isStopWarning: isDepthStop
         )
         let commits = events.compactMap(\.commit)
-        let token = commits.isEmpty && obstacleCommit == nil
+        let token = commits.isEmpty && obstacleCommit == nil && dropCommit == nil
             ? nil
-            : SpeechToken(generation: generation, events: commits, obstacle: obstacleCommit)
+            : SpeechToken(generation: generation, events: commits, obstacle: obstacleCommit, dropOff: dropCommit)
         return LiveSceneResult(
             voiceGuide: spokenSentences.map(\.text).joined(separator: " "),
             voiceUrgency: priority.urgency,
             detections: prioritized,
             sentences: spokenSentences,
             closeObstacle: obstacle,
+            groundDropOff: dropOff,
             isStopWarning: priority.isStopWarning,
             isApproachFollowUp: priority.isApproachFollowUp,
             withoutCrossing: priority.withoutCrossing,

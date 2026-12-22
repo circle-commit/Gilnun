@@ -25,6 +25,7 @@ guard arguments.count == 7 else {
 runGuidanceUnitTests()
 runDepthTests()
 runObstacleTests()
+runDropOffTests()
 runTextAimingTests()
 runDuplicateTextTests()
 runNumberSafetyTests()

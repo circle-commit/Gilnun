@@ -168,7 +168,11 @@ nonisolated struct LiveHazardHapticPolicy {
         now: TimeInterval
     ) -> LiveHazardHaptic? {
         let hasSpokenAlert = !result.voiceGuide.isEmpty
+        let isUrgentDropOff = hasSpokenAlert
+            && (result.groundDropOff.map { $0.distance < 1.2 || ($0.kind == .stairsDown && $0.distance < 1.8) } ?? false)
+            && (result.voiceGuide.contains("계단") || result.voiceGuide.contains("단차"))
         let isUrgentCollision = result.isStopWarning
+            || isUrgentDropOff
             || (hasSpokenAlert && result.voiceUrgency == .critical && (result.isInLineApproach || result.withoutCrossing != nil))
         let isRedOrFlashingSignalAlert = signalAnnouncement.map {
             $0.state == .red || $0.state == .flashingGreen

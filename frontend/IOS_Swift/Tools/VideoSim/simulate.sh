@@ -19,7 +19,7 @@ for PKG in SidewalkDetector BrailleBlockModel; do
     fi
 done
 
-STAMP="$(cat "$APP_DIR/SceneDetection.swift" "$APP_DIR/DepthMap.swift" "$APP_DIR/CloseObstacle.swift" \
+STAMP="$(cat "$APP_DIR/SceneDetection.swift" "$APP_DIR/DepthMap.swift" "$APP_DIR/CloseObstacle.swift" "$APP_DIR/GroundDropOff.swift" \
     "$APP_DIR/ApproachTracker.swift" "$APP_DIR/WalkingSpeedEstimator.swift" "$APP_DIR/CameraYawTracker.swift" \
     "$APP_DIR/GuidanceEngine.swift" "$APP_DIR/SceneAnalyzer.swift" "$APP_DIR/ObjectDetector.swift" \
     "$APP_DIR/BrailleBlockSegmenter.swift" "$APP_DIR/PedestrianSignal.swift" "$APP_DIR/SpatialAudio.swift" "$APP_DIR/SpeechQueue.swift" "$HERE/main.swift" | shasum | cut -c1-12)"
@@ -30,6 +30,7 @@ if [ ! -x "$BIN" ]; then
         "$APP_DIR/SceneDetection.swift" \
         "$APP_DIR/DepthMap.swift" \
         "$APP_DIR/CloseObstacle.swift" \
+        "$APP_DIR/GroundDropOff.swift" \
         "$APP_DIR/ApproachTracker.swift" \
         "$APP_DIR/WalkingSpeedEstimator.swift" \
         "$APP_DIR/CameraYawTracker.swift" \

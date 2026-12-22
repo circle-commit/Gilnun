@@ -282,7 +282,16 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Spacer(minLength: 4)
 
-                    if let signal = cam.pedestrianSignal, !cam.isCameraDenied, cam.cameraStopMessage == nil {
+                    if let dropOff = cam.activeDropOff, !cam.isCameraDenied, cam.cameraStopMessage == nil {
+                        Text(dropOff.badgeText)
+                            .font(.subheadline.weight(.black))
+                            .tracking(0.4)
+                            .foregroundStyle(effectiveSurface)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(effectiveInk, ignoresSafeAreaEdges: [])
+                            .accessibilityLabel("전방 지면 경고: \(dropOff.heroHeadline)")
+                    } else if let signal = cam.pedestrianSignal, !cam.isCameraDenied, cam.cameraStopMessage == nil {
                         Text(signal.state.badgeText)
                             .font(.subheadline.weight(.black))
                             .tracking(0.4)
@@ -534,6 +543,10 @@ struct ContentView: View {
     private var liveMetricBadge: String {
         if cam.isCameraDenied { return "OFF" }
         if cam.cameraStopMessage != nil { return "PAUSED" }
+        if let dropOff = cam.activeDropOff {
+            let tag = dropOff.kind == .stairsDown ? "STAIRS" : "STEP"
+            return String(format: "%@ · %.1FM", tag, dropOff.distance)
+        }
         if let signal = cam.pedestrianSignal,
            primaryBox == nil || primaryBox?.label == signal.state.badgeText {
             switch signal.state {
@@ -580,6 +593,9 @@ struct ContentView: View {
                 [$0.label, $0.positionLabel, $0.distanceText].compactMap { $0 }.joined(separator: " · ")
             } ?? statusText
             return (Self.trimPeriod(p.headline), subMeta)
+        }
+        if let dropOff = cam.activeDropOff, primaryBox == nil {
+            return (dropOff.heroHeadline, dropOff.heroSubtitle)
         }
         if let signal = cam.pedestrianSignal,
            primaryBox == nil || primaryBox?.label == signal.state.badgeText {
