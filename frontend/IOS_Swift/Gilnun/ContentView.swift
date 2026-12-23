@@ -127,6 +127,7 @@ struct ContentView: View {
         .ignoresSafeArea()
         // Anyone who can't find the mode buttons can switch from anywhere on screen:
         // double tap without VoiceOver, two-finger double tap (Magic Tap) with VoiceOver.
+        // Holding anywhere for 0.6s triggers on-demand Gemini AI scene description.
         // In text mode a single tap repeats the last text.
         .contentShape(Rectangle())
         .gesture(
@@ -137,7 +138,19 @@ struct ContentView: View {
                     }
                 })
         )
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.6).onEnded { _ in
+                cam.requestSceneDescription()
+            }
+        )
         .accessibilityAction(.magicTap) { toggleMode() }
+        .accessibilityAction(named: "AI 장면 설명 듣기") { cam.requestSceneDescription() }
+        .accessibilityAction(named: "AI 장면 설명 설정") { cam.isSceneQASettingsPresented = true }
+        .sheet(isPresented: $cam.isSceneQASettingsPresented) {
+            SceneQASettingsSheet {
+                cam.refreshSceneQAConnectionBadge()
+            }
+        }
         .preferredColorScheme(.dark)
         .onAppear { handleAppear() }
         .onChange(of: shortcutRouter.sequence) { _, _ in
@@ -190,6 +203,16 @@ struct ContentView: View {
             }
             if !cam.isCameraDenied {
                 cam.repeatLastText()
+            }
+        case .describeScene:
+            if isColdStart {
+                cam.setMode(mode.processingMode)
+                let delay = SceneQAClient.currentMode() == .needsSetup ? 0.25 : 0.9
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    cam.requestSceneDescription()
+                }
+            } else {
+                cam.requestSceneDescription()
             }
         }
     }
@@ -276,6 +299,44 @@ struct ContentView: View {
                 }
                 .accessibilityHidden(true)
             }
+
+            // Top-right accessible AI Scene QA & Settings pill (always reachable in both modes)
+            VStack {
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button {
+                        cam.requestSceneDescription()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "sparkles")
+                            Text(cam.isSceneQALoading ? "AI 분석 중…" : "AI 장면 설명")
+                        }
+                        .font(.caption.weight(.black))
+                        .foregroundStyle(Severity.pureBlack)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(Severity.acidLime, ignoresSafeAreaEdges: [])
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("AI 장면 설명 듣기")
+                    .accessibilityHint("현재 앞 장면을 Gemini AI로 분석해 설명해 줍니다. 화면 어디든 길게 눌러도 실행돼요.")
+
+                    Button {
+                        cam.isSceneQASettingsPresented = true
+                    } label: {
+                        Image(systemName: "key.fill")
+                            .font(.caption.weight(.black))
+                            .foregroundStyle(Color.white)
+                            .frame(width: 32, height: 30)
+                            .background(Severity.pureBlack.opacity(0.86), ignoresSafeAreaEdges: [])
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("AI 장면 설명 설정 (\(cam.sceneQAConnectionBadge))")
+                }
+                .padding(.top, 56)
+                .padding(.horizontal, 16)
+                Spacer(minLength: 0)
+            }
         }
         .frame(width: width, height: height)
         .clipped()
@@ -358,6 +419,11 @@ struct ContentView: View {
                         .minimumScaleFactor(0.75)
                 }
 
+                if cam.isSceneQALoading || cam.latestSceneQAAnswer != nil {
+                    sceneQAResultCard
+                        .padding(.top, 4)
+                }
+
                 if cam.isCameraDenied, !cam.isCameraRestricted {
                     settingsButton(ink: Severity.pureBlack, fill: .white)
                         .padding(.top, 6)
@@ -412,6 +478,10 @@ struct ContentView: View {
                             .font(.system(size: hasText ? 34 : 28, weight: .black))
                             .foregroundStyle(Severity.pureBlack)
                             .frame(maxWidth: .infinity, alignment: .leading)
+
+                        if cam.isSceneQALoading || cam.latestSceneQAAnswer != nil {
+                            sceneQAResultCard
+                        }
 
                         if cam.isCameraDenied, !cam.isCameraRestricted {
                             settingsButton(ink: .white, fill: Severity.pureBlack)
@@ -533,6 +603,50 @@ struct ContentView: View {
         }
         .buttonStyle(.plain)
         .accessibilityHint("설정 앱에서 길눈의 카메라 권한을 켤 수 있어요.")
+    }
+
+    @ViewBuilder
+    private var sceneQAResultCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(cam.isSceneQALoading ? "✦ AI 장면 확인 중…" : "✦ AI 장면 설명 · \(cam.sceneQAConnectionBadge)")
+                    .font(.caption.weight(.black))
+                    .foregroundStyle(Severity.acidLime)
+                Spacer()
+                if !cam.isSceneQALoading, cam.latestSceneQAAnswer != nil {
+                    Button {
+                        cam.repeatSceneDescription()
+                    } label: {
+                        Image(systemName: "speaker.wave.2.fill")
+                            .font(.caption.weight(.black))
+                            .foregroundStyle(Severity.acidLime)
+                            .padding(6)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("AI 장면 설명 다시 듣기")
+
+                    Button {
+                        cam.dismissSceneDescription()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.black))
+                            .foregroundStyle(Color.white.opacity(0.8))
+                            .padding(6)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("AI 장면 설명 닫기")
+                }
+            }
+
+            Text(cam.isSceneQALoading ? "잠시만 기다려 주세요…" : (cam.latestSceneQAAnswer ?? ""))
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(Color.white)
+                .lineLimit(4)
+                .minimumScaleFactor(0.8)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Severity.pureBlack.opacity(0.92), ignoresSafeAreaEdges: [])
     }
 
     // MARK: - Live Copy Formatting

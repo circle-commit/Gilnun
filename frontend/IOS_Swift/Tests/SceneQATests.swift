@@ -1,0 +1,152 @@
+import CoreImage
+import Foundation
+
+/// Tests the dual-mode Gemini AI Scene QA pipeline:
+/// 1. Direct BYOK Gemini Interactions v1 request structure (`store: false`, `gemini-3.5-flash-lite`, sensor hint).
+/// 2. Interactions v1 `steps -> model_output -> text` extraction & Korean TTS markdown stripping.
+/// 3. Free Proxy Server `/ask-scene` round-trip (`X-Device-ID`, `remaining_daily_quota` badge, HTTP 429 Korean message).
+/// 4. `SceneQAImageEncoder` upright `CIImage` -> resized JPEG encoding.
+func runSceneQATests() {
+    // 1. Connection mode priority: Personal Keychain BYOK outranks server URL; empty falls back to .needsSetup.
+    let exampleServer = URL(string: "https://gilnun-api.example.com")!
+    expect(
+        SceneQAClient.currentMode(userAPIKey: "AIzaSyTest12345678", backendURL: exampleServer)
+            == .personalAPIKey(masked: "AIza••••••5678"),
+        "sceneQA mode: personal API key takes priority and masks middle characters"
+    )
+    expect(
+        SceneQAClient.currentMode(userAPIKey: nil, backendURL: exampleServer)
+            == .freeProxyServer(baseURL: exampleServer),
+        "sceneQA mode: falls back to free proxy server when no personal key is stored"
+    )
+    expect(
+        SceneQAClient.currentMode(userAPIKey: "   ", backendURL: nil) == .needsSetup,
+        "sceneQA mode: reports .needsSetup when neither key nor server is configured"
+    )
+
+    // 2. Upright CIImage -> compact JPEG encoding
+    let redFrame = CIImage(color: CIColor(red: 0.9, green: 0.2, blue: 0.1)).cropped(to: CGRect(x: 0, y: 0, width: 1080, height: 1920))
+    let jpeg = SceneQAImageEncoder.encodeJPEG(frame: redFrame, maxLongSide: 512, compressionQuality: 0.75)
+    expect(jpeg != nil && (jpeg?.count ?? 0) > 200, "sceneQA encoder: produces non-empty JPEG bytes")
+    if let jpeg, jpeg.count >= 2 {
+        expect(jpeg[0] == 0xFF && jpeg[1] == 0xD8, "sceneQA encoder: valid JPEG SOI header 0xFFD8")
+    }
+
+    // 3. Direct BYOK Interactions v1 request building & privacy (`store == false`)
+    let sampleBytes = jpeg ?? Data([0xFF, 0xD8, 0xFF, 0xD9])
+    if let req = try? SceneQAClient.buildDirectInteractionsRequest(
+        jpegData: sampleBytes,
+        apiKey: "AIzaSyUnitKey9999",
+        question: "앞에 출입문이 어디 있어?",
+        detectorHint: "온디바이스 주요 감지: 정면 사람 2.1m"
+    ),
+       let bodyData = req.httpBody,
+       let json = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any] {
+        expect(req.url?.absoluteString == "https://generativelanguage.googleapis.com/v1/interactions", "sceneQA direct: v1 interactions URL")
+        expect(req.value(forHTTPHeaderField: "x-goog-api-key") == "AIzaSyUnitKey9999", "sceneQA direct: x-goog-api-key header")
+        expect((json["model"] as? String) == "gemini-3.5-flash-lite", "sceneQA direct: uses current gemini-3.5-flash-lite model")
+        expect((json["store"] as? Bool) == false, "sceneQA direct: store=false privacy-by-default")
+        if let inputs = json["input"] as? [[String: Any]], inputs.count == 2 {
+            expect((inputs[0]["type"] as? String) == "image" && (inputs[0]["mime_type"] as? String) == "image/jpeg", "sceneQA direct: inline JPEG image block")
+            let promptText = (inputs[1]["text"] as? String) ?? ""
+            expect(promptText.contains("정면 사람 2.1m") && promptText.contains("앞에 출입문이 어디 있어?"), "sceneQA direct: embeds sensor hint and user question")
+        } else {
+            expect(false, "sceneQA direct: expected 2 input content items")
+        }
+    } else {
+        expect(false, "sceneQA direct: failed to build request")
+    }
+
+    // 4. Async round-trip tests (BYOK direct + Free proxy server + 429 daily quota message)
+    let sem = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) var byokResult: SceneQAResult?
+    nonisolated(unsafe) var proxyResult: SceneQAResult?
+    nonisolated(unsafe) var quotaErrorText: String?
+
+    Task.detached {
+        let byokClient = SceneQAClient { request in
+            let payload: [String: Any] = [
+                "id": "v1_mock",
+                "model": "gemini-3.5-flash-lite",
+                "status": "completed",
+                "steps": [
+                    ["type": "thought", "signature": "sig"],
+                    [
+                        "type": "model_output",
+                        "content": [
+                            ["type": "text", "text": "**정면 2미터 앞**에 유리 출입문이 있어요.\n- 오른쪽 손잡이를 당겨 주세요."]
+                        ],
+                    ],
+                ],
+            ]
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            let http = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (data, http)
+        }
+        byokResult = try? await byokClient.describeScene(
+            jpegData: sampleBytes,
+            detectorHint: "정면 기둥 1.8m",
+            userAPIKey: "AIzaSyPersonalKey1234",
+            backendURL: nil,
+            deviceID: "test-device"
+        )
+
+        let proxyClient = SceneQAClient { request in
+            let payload: [String: Any] = [
+                "answer": "정면 횡단보도 건너편에 약국이 보여요.",
+                "model": "gemini-3.5-flash-lite",
+                "source": "server_free_tier",
+                "remaining_daily_quota": 14,
+                "daily_limit": 15,
+            ]
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            let http = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (data, http)
+        }
+        proxyResult = try? await proxyClient.describeScene(
+            jpegData: sampleBytes,
+            userAPIKey: nil,
+            backendURL: URL(string: "https://gilnun-api.example.com"),
+            deviceID: "test-device-uuid"
+        )
+
+        let quotaClient = SceneQAClient { request in
+            let payload: [String: Any] = [
+                "detail": "오늘 기본 무료 AI 장면 설명 15회를 모두 사용했어요. 설정에서 개인 Gemini API 키를 연결하면 횟수 제한 없이 계속 사용할 수 있어요."
+            ]
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            let http = HTTPURLResponse(url: request.url!, statusCode: 429, httpVersion: nil, headerFields: nil)!
+            return (data, http)
+        }
+        do {
+            _ = try await quotaClient.describeScene(
+                jpegData: sampleBytes,
+                userAPIKey: nil,
+                backendURL: URL(string: "https://gilnun-api.example.com"),
+                deviceID: "test-device-uuid"
+            )
+        } catch let err as SceneQAClientError {
+            quotaErrorText = err.koreanMessage
+        } catch {}
+
+        sem.signal()
+    }
+    _ = sem.wait(timeout: .now() + 5.0)
+
+    expect(
+        byokResult?.answer == "정면 2미터 앞에 유리 출입문이 있어요. 오른쪽 손잡이를 당겨 주세요."
+            && byokResult?.usedPersonalKey == true
+            && byokResult?.quotaSummaryBadge == "개인 API 키 · 무제한",
+        "sceneQA BYOK round-trip: cleans markdown and reports unlimited personal key badge"
+    )
+    expect(
+        proxyResult?.answer == "정면 횡단보도 건너편에 약국이 보여요."
+            && proxyResult?.usedPersonalKey == false
+            && proxyResult?.quotaSummaryBadge == "오늘 무료 14/15회 남음",
+        "sceneQA proxy round-trip: parses server answer and remaining daily free quota badge"
+    )
+    expect(
+        quotaErrorText?.contains("개인 Gemini API 키") == true,
+        "sceneQA proxy 429: surfaces Korean BYOK upgrade message when daily free limit is reached"
+    )
+}

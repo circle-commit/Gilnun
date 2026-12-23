@@ -1,0 +1,246 @@
+{
+  "weights": "/content/drive/MyDrive/gilnun_sidewalk/yolo11m_31c_v4/weights/best.pt",
+  "split": "test",
+  "images": 199,
+  "conf": "per_class",
+  "class_thresholds": {
+    "person": 0.42,
+    "car": 0.35,
+    "truck": 0.25,
+    "bus": 0.25,
+    "bicycle": 0.28,
+    "motorcycle": 0.25,
+    "scooter": 0.35,
+    "wheelchair": 0.25,
+    "stroller": 0.25,
+    "traffic_light": 0.3,
+    "traffic_sign": 0.3,
+    "pole": 0.45,
+    "bollard": 0.3,
+    "bench": 0.25,
+    "tree_trunk": 0.48,
+    "movable_signage": 0.55,
+    "potted_plant": 0.3,
+    "parking_meter": 0.3,
+    "stop": 0.3,
+    "table": 0.42,
+    "barricade": 0.3,
+    "chair": 0.42,
+    "fire_hydrant": 0.25,
+    "kiosk": 0.3,
+    "carrier": 0.42,
+    "dog": 0.25,
+    "traffic_light_controller": 0.3,
+    "power_controller": 0.3,
+    "traffic_cone": 0.32,
+    "trash": 0.42,
+    "trash_bin": 0.22
+  },
+  "min_area": 0.01,
+  "imgsz": 960,
+  "classes": {
+    "person": {
+      "labels": 25,
+      "tp": 23,
+      "fp": 2,
+      "recall": 0.92,
+      "precision": 0.92
+    },
+    "car": {
+      "labels": 1,
+      "tp": 0,
+      "fp": 1,
+      "recall": 0.0,
+      "precision": 0.0
+    },
+    "truck": {
+      "labels": 2,
+      "tp": 2,
+      "fp": 0,
+      "recall": 1.0,
+      "precision": 1.0
+    },
+    "bus": {
+      "labels": 0,
+      "tp": 0,
+      "fp": 0,
+      "recall": null,
+      "precision": null
+    },
+    "bicycle": {
+      "labels": 4,
+      "tp": 4,
+      "fp": 2,
+      "recall": 1.0,
+      "precision": 0.6666666666666666
+    },
+    "motorcycle": {
+      "labels": 3,
+      "tp": 3,
+      "fp": 1,
+      "recall": 1.0,
+      "precision": 0.75
+    },
+    "scooter": {
+      "labels": 0,
+      "tp": 0,
+      "fp": 0,
+      "recall": null,
+      "precision": null
+    },
+    "wheelchair": {
+      "labels": 0,
+      "tp": 0,
+      "fp": 0,
+      "recall": null,
+      "precision": null
+    },
+    "stroller": {
+      "labels": 0,
+      "tp": 0,
+      "fp": 0,
+      "recall": null,
+      "precision": null
+    },
+    "traffic_light": {
+      "labels": 0,
+      "tp": 0,
+      "fp": 0,
+      "recall": null,
+      "precision": null
+    },
+    "traffic_sign": {
+      "labels": 2,
+      "tp": 2,
+      "fp": 1,
+      "recall": 1.0,
+      "precision": 0.6666666666666666
+    },
+    "pole": {
+      "labels": 69,
+      "tp": 63,
+      "fp": 43,
+      "recall": 0.9130434782608695,
+      "precision": 0.5943396226415094
+    },
+    "bollard": {
+      "labels": 3,
+      "tp": 3,
+      "fp": 0,
+      "recall": 1.0,
+      "precision": 1.0
+    },
+    "bench": {
+      "labels": 0,
+      "tp": 0,
+      "fp": 0,
+      "recall": null,
+      "precision": null
+    },
+    "tree_trunk": {
+      "labels": 23,
+      "tp": 19,
+      "fp": 20,
+      "recall": 0.8260869565217391,
+      "precision": 0.48717948717948717
+    },
+    "movable_signage": {
+      "labels": 8,
+      "tp": 8,
+      "fp": 1,
+      "recall": 1.0,
+      "precision": 0.8888888888888888
+    },
+    "potted_plant": {
+      "labels": 0,
+      "tp": 0,
+      "fp": 0,
+      "recall": null,
+      "precision": null
+    },
+    "parking_meter": {
+      "labels": 0,
+      "tp": 0,
+      "fp": 0,
+      "recall": null,
+      "precision": null
+    },
+    "stop": {
+      "labels": 13,
+      "tp": 13,
+      "fp": 0,
+      "recall": 1.0,
+      "precision": 1.0
+    },
+    "table": {
+      "labels": 0,
+      "tp": 0,
+      "fp": 0,
+      "recall": null,
+      "precision": null
+    },
+    "barricade": {
+      "labels": 0,
+      "tp": 0,
+      "fp": 0,
+      "recall": null,
+      "precision": null
+    },
+    "chair": {
+      "labels": 1,
+      "tp": 1,
+      "fp": 0,
+      "recall": 1.0,
+      "precision": 1.0
+    },
+    "fire_hydrant": {
+      "labels": 0,
+      "tp": 0,
+      "fp": 0,
+      "recall": null,
+      "precision": null
+    },
+    "kiosk": {
+      "labels": 0,
+      "tp": 0,
+      "fp": 0,
+      "recall": null,
+      "precision": null
+    },
+    "carrier": {
+      "labels": 0,
+      "tp": 0,
+      "fp": 0,
+      "recall": null,
+      "precision": null
+    },
+    "dog": {
+      "labels": 0,
+      "tp": 0,
+      "fp": 0,
+      "recall": null,
+      "precision": null
+    },
+    "traffic_light_controller": {
+      "labels": 2,
+      "tp": 2,
+      "fp": 0,
+      "recall": 1.0,
+      "precision": 1.0
+    },
+    "power_controller": {
+      "labels": 0,
+      "tp": 0,
+      "fp": 0,
+      "recall": null,
+      "precision": null
+    }
+  },
+  "overall": {
+    "labels": 156,
+    "tp": 143,
+    "fp": 71,
+    "recall": 0.9166666666666666,
+    "precision": 0.6682242990654206
+  }
+}

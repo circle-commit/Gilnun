@@ -8,6 +8,7 @@ nonisolated enum ShortcutCommand: String, Equatable {
     case startOCR = "ocr"
     case toggleMode = "toggle"
     case repeatLastText = "repeat"
+    case describeScene = "describe"
 
     /// Parses `-GilnunShortcut <live|ocr|toggle|repeat>` from process launch arguments.
     static func fromLaunchArguments(_ arguments: [String]) -> ShortcutCommand? {
@@ -35,6 +36,8 @@ nonisolated enum ShortcutCommand: String, Equatable {
             return .toggleMode
         case "repeat", "replay":
             return .repeatLastText
+        case "describe", "scene", "ask", "ai":
+            return .describeScene
         default:
             return nil
         }

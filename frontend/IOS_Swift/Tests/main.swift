@@ -37,6 +37,7 @@ runTrackingTests()
 runEgoMotionTests()
 runSpatialAudioAndHapticTests()
 runShortcutRouterTests()
+runSceneQATests()
 runGuidanceParityTests(fixturesURL: URL(fileURLWithPath: arguments[1]))
 runDetectorTests(
     modelURL: URL(fileURLWithPath: arguments[2]),

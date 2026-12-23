@@ -144,6 +144,57 @@ WEAK_PSEUDO_CLASSES: set[str] = {
     "movable_signage",
 }
 
+# Korean-specific sidewalk furniture classes that should never be pseudo-labeled onto foreign `EXT_*` street scenes.
+KOREAN_ONLY_PSEUDO_BLOCK: set[str] = {
+    "stop",                      # Korean bus-stop sign/shelter
+    "kiosk",                     # Korean street kiosk
+    "traffic_light_controller",  # Korean signal controller box
+    "power_controller",          # Korean ground transformer box
+    "movable_signage",           # Korean standing store signboard (입간판)
+}
+
+# Exhaustively human-annotated classes per external dataset prefix (`EXT_*`).
+EXT_EXHAUSTIVE_BY_PREFIX: dict[str, set[str]] = {
+    "EXT_BDD_": {
+        "person", "car", "truck", "bus", "bicycle", "motorcycle", "traffic_light", "traffic_sign",
+    },
+    "EXT_EXD_": {
+        "person", "car", "bus", "bicycle", "motorcycle", "table", "chair", "dog",
+    },
+    "EXT_AVN_": {
+        "traffic_cone", "barricade",
+    },
+    "EXT_TACO_": {
+        "trash",
+    },
+    "EXT_COCO_": {
+        "person", "car", "truck", "bus", "bicycle", "motorcycle", "traffic_light", "traffic_sign",
+        "bench", "potted_plant", "parking_meter", "table", "chair", "fire_hydrant", "carrier", "dog",
+    },
+}
+
+EXT_TEST_SCORED_BY_PREFIX: dict[str, list[str]] = {
+    "EXT_BDD_": [
+        "person", "car", "truck", "bus", "bicycle", "motorcycle", "traffic_light", "traffic_sign",
+    ],
+    "EXT_EXD_": [
+        "person", "car", "bus", "bicycle", "motorcycle", "table", "chair", "dog",
+    ],
+    "EXT_AVN_": [
+        "traffic_cone", "barricade", "traffic_sign",
+    ],
+    "EXT_TACO_": [
+        "trash",
+    ],
+    "EXT_COCO_": [
+        "person", "car", "truck", "bus", "bicycle", "motorcycle", "traffic_light", "traffic_sign",
+        "bench", "potted_plant", "parking_meter", "table", "chair", "fire_hydrant", "carrier", "dog",
+    ],
+    "EXT_OID_": [
+        "wheelchair", "trash_bin", "scooter", "fire_hydrant", "parking_meter",
+    ],
+}
+
 DEFAULT_OUTPUT = Path("datasets/colab_finetune")
 DEFAULT_WORK = Path("datasets/aihub_colab_work")
 DEFAULT_TEACHER = Path("runs/sidewalk/yolo11m_sidewalk/weights/best.pt")
@@ -653,8 +704,31 @@ def _format_yolo_box(cls: int, x1: float, y1: float, x2: float, y2: float) -> st
     return f"{cls} {(x1 + x2) / 2:.6f} {(y1 + y2) / 2:.6f} {x2 - x1:.6f} {y2 - y1:.6f}"
 
 
+def blocked_pseudo_classes_for_stem(
+    stem: str,
+    teacher_class_set: set[str],
+    present_gt_names: set[str] | None = None,
+) -> set[str] | None:
+    """Return the set of classes the teacher must NOT add to `stem`, or `None` to skip `stem` entirely."""
+
+    if stem.startswith(("IN_", "NEG_")):
+        return None
+    if stem.startswith("Bbox_"):
+        # AI Hub 189 (`Bbox_*`) already has exhaustive 28-class human labels; only a 31-class teacher
+        # needs to fill in the 3 new classes (`traffic_cone`, `trash`, `trash_bin`).
+        if not (set(NEW_CLASSES) & teacher_class_set):
+            return None
+        return set(BASE_CLASSES)
+    if stem.startswith("EXT_"):
+        for prefix, exhaustive_set in EXT_EXHAUSTIVE_BY_PREFIX.items():
+            if stem.startswith(prefix):
+                return exhaustive_set | KOREAN_ONLY_PSEUDO_BLOCK
+        return (present_gt_names or set()) | KOREAN_ONLY_PSEUDO_BLOCK
+    return set()
+
+
 def pseudo_label_frames(args: argparse.Namespace, active_ids: dict[str, int]) -> None:
-    """Fill missing 28-class labels using the existing YOLO11m teacher checkpoint."""
+    """Fill missing unannotated labels using a 28-class or 31-class YOLO11m teacher checkpoint."""
 
     if not args.teacher.exists():
         print(f"[!] Teacher weights not found at {args.teacher}; skipping pseudo-labeling.")
@@ -662,6 +736,11 @@ def pseudo_label_frames(args: argparse.Namespace, active_ids: dict[str, int]) ->
 
     from ultralytics import YOLO
     from vision.device import default_device
+
+    model = YOLO(str(args.teacher))
+    teacher_names = model.names
+    teacher_class_set = set(teacher_names.values())
+    id_to_active_name = {idx: name for name, idx in active_ids.items()}
 
     marker_dir = args.output / ".pseudo_done"
     marker_dir.mkdir(parents=True, exist_ok=True)
@@ -672,20 +751,16 @@ def pseudo_label_frames(args: argparse.Namespace, active_ids: dict[str, int]) ->
         if not img_dir.exists():
             continue
         for img_path in sorted(img_dir.glob("*.jpg")):
-            # Never run the outdoor sidewalk teacher on indoor (`IN_*`) or hard-negative (`NEG_*`)
-            # frames: otherwise outdoor hallucinations (e.g., `truck`, `pole`) pollute negative labels.
-            if img_path.stem.startswith(("IN_", "NEG_")):
+            if blocked_pseudo_classes_for_stem(img_path.stem, teacher_class_set) is None:
                 continue
             if not (marker_dir / f"{split}_{img_path.stem}").exists():
                 candidates.append((split, img_path))
 
     if not candidates:
-        print("Pseudo-labeling already completed for all train/val images.")
+        print("Pseudo-labeling already completed for all eligible train/val images.")
         return
 
-    print(f"\n=== Running 28-class teacher pseudo-labeling on {len(candidates)} train/val frames ===")
-    model = YOLO(str(args.teacher))
-    teacher_names = model.names
+    print(f"\n=== Running {len(teacher_names)}-class teacher pseudo-labeling on {len(candidates)} train/val frames ===")
     device = default_device()
     car_id = active_ids.get("car", 1)
     heavy_vehicle_ids = {name: active_ids[name] for name in ("truck", "bus") if name in active_ids}
@@ -708,7 +783,12 @@ def pseudo_label_frames(args: argparse.Namespace, active_ids: dict[str, int]) ->
             ign_path = args.output / "ignore" / split / f"{img_path.stem}.txt"
             gt_boxes = _read_yolo_boxes(lbl_path)
             ig_boxes = _read_yolo_boxes(ign_path)
-            is_fp = img_path.stem.startswith("FP_")
+            stem = img_path.stem
+            is_fp = stem.startswith("FP_")
+            is_ext = stem.startswith("EXT_")
+            is_bbox = stem.startswith("Bbox_")
+            present_gt_names = {id_to_active_name[c] for c, *_ in gt_boxes if c in id_to_active_name}
+            blocked_classes = blocked_pseudo_classes_for_stem(stem, teacher_class_set, present_gt_names) or set()
 
             updated_gt = list(gt_boxes)
             extra_lines: list[str] = []
@@ -739,7 +819,16 @@ def pseudo_label_frames(args: argparse.Namespace, active_ids: dict[str, int]) ->
                             upgraded_vehicles += 1
                             continue
 
-                    min_conf = 0.70 if cls_name in WEAK_PSEUDO_CLASSES else 0.50
+                    if cls_name in blocked_classes:
+                        continue
+
+                    if is_bbox:
+                        min_conf = 0.68
+                    elif is_ext:
+                        min_conf = 0.72 if cls_name in WEAK_PSEUDO_CLASSES else 0.58
+                    else:
+                        min_conf = 0.70 if cls_name in WEAK_PSEUDO_CLASSES else 0.50
+
                     if conf < min_conf:
                         continue
                     if any(_overlaps(pred_box, tuple(b[1:])) for b in updated_gt):
@@ -878,14 +967,43 @@ def write_lists_and_configs(args: argparse.Namespace, active_classes: list[str],
             encoding="utf-8",
         )
 
+    ext_test_dir = args.output / "images" / "ext_test"
+    ext_cnt = len(list(ext_test_dir.glob("*.jpg"))) if ext_test_dir.exists() else 0
+    if ext_cnt > 0:
+        filtered_prefix_map = {
+            pfx: [c for c in cls_list if c in class_ids]
+            for pfx, cls_list in EXT_TEST_SCORED_BY_PREFIX.items()
+        }
+        union_ext_scored = sorted(
+            {c for cls_list in filtered_prefix_map.values() for c in cls_list},
+            key=class_ids.get,
+        )
+        ext_cfg = {
+            "ext_test": "images/ext_test",
+            "names": names,
+            "scored": union_ext_scored,
+            "scored_by_prefix": filtered_prefix_map,
+        }
+        (args.output / "data_ext_test.yaml").write_text(
+            yaml.safe_dump(ext_cfg, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+
     neg_train = sum(1 for p, s in classes_by_img.items() if not s)
     in_train = sum(1 for p in classes_by_img if p.stem.startswith(("IN_", "NEG_")))
+    ext_train = sum(1 for p in classes_by_img if p.stem.startswith("EXT_"))
     print(f"\n=== Dataset Summary ({args.output}) ===")
-    print(f"Unique train: {len(train_imgs)} (empty-label background: {neg_train}, indoor/hard-neg: {in_train}) -> balanced epoch entries: {len(balanced_lines)}")
+    print(
+        f"Unique train: {len(train_imgs)} (external multi-domain: {ext_train}, empty-label background: {neg_train}, "
+        f"indoor/hard-neg: {in_train}) -> balanced epoch entries: {len(balanced_lines)}"
+    )
     print(f"Unique val:   {len(val_imgs)} -> val_subset.txt: {len(val_sample)}")
     test_cnt = len(list((args.output / "images" / "test").glob("*.jpg"))) if (args.output / "images" / "test").exists() else 0
     fp_cnt = len(list((args.output / "images" / "fp_test").glob("*.jpg"))) if (args.output / "images" / "fp_test").exists() else 0
-    print(f"Held-out sidewalk test: {test_cnt} | First-person test: {fp_cnt} | Indoor anti-hallucination test: {indoor_cnt}")
+    print(
+        f"Held-out sidewalk test: {test_cnt} | First-person test: {fp_cnt} | "
+        f"Indoor test: {indoor_cnt} | External multi-domain test: {ext_cnt}"
+    )
     print(f"\n{'id':<4}{'class':<26}{'train_imgs':>12}{'repeat':>8}{'epoch_entries':>15}")
     for cid, cname in names.items():
         cnt = images_per_class[cid]

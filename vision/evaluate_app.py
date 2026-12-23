@@ -130,23 +130,39 @@ def labels_in_view(
     return boxes, cut_off
 
 
-def scoring_rules(config: dict, known: set[int]) -> tuple[set[int], Callable[[int], int]]:
-    """Dataset classes to score, and the class each one is scored as.
+def scoring_rules(config: dict, known: set[int]) -> tuple[set[int], dict[str, set[int]], Callable[[int], int]]:
+    """Dataset classes to score (globally and optionally per filename prefix), plus `merge` unifier.
 
     `known` holds the dataset ids of the classes the model knows. A data.yaml can narrow
-    them with `scored` and have classes it labels as one scored together with `merge`.
+    them with `scored` or per-source `scored_by_prefix`, and have classes it labels as one
+    scored together with `merge`.
     """
 
     data_id = {name: class_id for class_id, name in config["names"].items()}
     scored = set(known)
     if "scored" in config:
         scored &= {data_id[name] for name in config["scored"] if name in data_id}
+    prefix_scored: dict[str, set[int]] = {}
+    for prefix, cls_names in (config.get("scored_by_prefix") or {}).items():
+        prefix_scored[str(prefix)] = scored & {data_id[name] for name in cls_names if name in data_id}
     merged_into = {}
     for group in config.get("merge", []):
         members = [data_id[name] for name in group if name in data_id]
         for class_id in members:
             merged_into[class_id] = members[0]
-    return scored, lambda class_id: merged_into.get(class_id, class_id)
+    return scored, prefix_scored, lambda class_id: merged_into.get(class_id, class_id)
+
+
+def active_scored_for_stem(stem: str, default_scored: set[int], prefix_scored: dict[str, set[int]]) -> set[int]:
+    """Return the active scored class set for `stem`, matching the longest configured filename prefix."""
+
+    if not prefix_scored:
+        return default_scored
+    matched = [pfx for pfx in prefix_scored if stem.startswith(pfx)]
+    if not matched:
+        return default_scored
+    best_prefix = max(matched, key=len)
+    return prefix_scored[best_prefix]
 
 
 def ignored_in_view(image_dir: Path, stem: str, width: int, height: int, rect: tuple[int, int, int, int]) -> list[tuple]:
@@ -196,7 +212,7 @@ def main() -> None:
     # classes the model does not know are left out of the score.
     data_id = {name: class_id for class_id, name in names.items()}
     model_to_data = {model_id: data_id[name] for model_id, name in model.names.items() if name in data_id}
-    scored, unify = scoring_rules(config, set(model_to_data.values()))
+    scored, prefix_scored, unify = scoring_rules(config, set(model_to_data.values()))
     skipped = [names[class_id] for class_id in sorted(names) if class_id not in scored]
     if skipped:
         print(f"Not scored (unknown to this model or not labeled in this dataset): {', '.join(skipped)}")
@@ -213,9 +229,10 @@ def main() -> None:
         view = image[top : top + view_height, left : left + view_width]
         view_area = view_width * view_height
 
+        img_scored = active_scored_for_stem(image_path.stem, scored, prefix_scored)
         label_path = val_dir.parent.parent / "labels" / val_dir.name / f"{image_path.stem}.txt"
         in_view, cut_off = labels_in_view(label_path, width, height, rect)
-        labels = [(unify(cls), box) for cls, box in in_view if cls in scored and area(box) / view_area >= args.min_area]
+        labels = [(unify(cls), box) for cls, box in in_view if cls in img_scored and area(box) / view_area >= args.min_area]
         cut_off = [(unify(cls), box) for cls, box in cut_off]
         ignored = ignored_in_view(val_dir, image_path.stem, width, height, rect)
 
@@ -238,7 +255,7 @@ def main() -> None:
         detections = [
             (unify(model_to_data[cls_id]), score, xyxy)
             for cls_id, score, xyxy in raw_hits
-            if model_to_data.get(cls_id) in scored and area(xyxy) / view_area >= args.min_area
+            if model_to_data.get(cls_id) in img_scored and area(xyxy) / view_area >= args.min_area
         ]
 
         # Greedy matching per class, most confident detections first.

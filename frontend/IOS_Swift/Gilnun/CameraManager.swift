@@ -40,6 +40,11 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     @Published var isCameraRestricted = false
     /// Why the camera stopped, shown and spoken until frames come back; nil while it works.
     @Published var cameraStopMessage: String?
+    /// On-demand Gemini AI scene description state ("길게 눌러 장면 설명 듣기").
+    @Published var isSceneQALoading = false
+    @Published var latestSceneQAAnswer: String?
+    @Published var sceneQAConnectionBadge: String = SceneQAClient.currentMode().badgeText
+    @Published var isSceneQASettingsPresented = false
     #if DEBUG
     /// Upright frame rendered by `-GilnunVideoFeed` when running in the iOS Simulator without a camera.
     @Published var debugPreviewImage: CGImage?
@@ -108,6 +113,9 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
 
     private let speechManager = SpeechManager()
     private let hapticManager = HapticFeedbackManager()
+    private let sceneQAClient = SceneQAClient()
+    private let sceneQAImageContext = CIContext(options: [.cacheIntermediates: false])
+    private let latestUprightFrameStorage = Locked<CIImage?>(nil)
     private let modeStorage = Locked<ProcessingMode>(.liveAnalyzing)
     private nonisolated var currentMode: ProcessingMode {
         get { modeStorage.value }
@@ -730,6 +738,9 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
 
     private func handleFrame(_ sampleBuffer: CMSampleBuffer, depthData: AVDepthData?) {
         let capturedAt = Self.captureTime(of: sampleBuffer)
+        if let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) {
+            latestUprightFrameStorage.value = ObjectDetector.uprightFrame(from: pixelBuffer)
+        }
         switch currentMode {
         case .liveAnalyzing:
             analyzeLiveFrame(sampleBuffer, depthData: depthData, capturedAt: capturedAt)
@@ -1236,5 +1247,131 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
                 self.hapticManager.stopRepeatingPulses()
             }
         }
+    }
+
+    // MARK: - On-Demand Gemini Scene Description ("길게 눌러 장면 설명 듣기")
+
+    func refreshSceneQAConnectionBadge() {
+        sceneQAConnectionBadge = SceneQAClient.currentMode().badgeText
+    }
+
+    func dismissSceneDescription() {
+        latestSceneQAAnswer = nil
+    }
+
+    func repeatSceneDescription() {
+        guard let answer = latestSceneQAAnswer, !answer.isEmpty else { return }
+        hapticManager.play(.modeChanged)
+        speechManager.speakNotice(answer, priority: SpeechPriority(urgency: .high))
+    }
+
+    func requestSceneDescription(question: String? = nil) {
+        guard !isSceneQALoading else { return }
+        guard !isCameraDenied else {
+            hapticManager.play(.cameraStopped)
+            speechManager.speakNotice(cameraAccessMessage, priority: SpeechPriority(urgency: .medium))
+            return
+        }
+        if let stopMessage = cameraStopMessage {
+            hapticManager.play(.cameraStopped)
+            speechManager.speakNotice(stopMessage, priority: SpeechPriority(urgency: .medium))
+            return
+        }
+
+        let mode = SceneQAClient.currentMode()
+        sceneQAConnectionBadge = mode.badgeText
+        if mode == .needsSetup {
+            hapticManager.play(.modeChanged)
+            isSceneQASettingsPresented = true
+            speechManager.speakNotice(
+                SceneQAClientError.notConfigured.koreanMessage,
+                priority: SpeechPriority(urgency: .medium)
+            )
+            return
+        }
+
+        guard let snapshot = latestUprightFrameStorage.value else {
+            hapticManager.play(.ocrFailed)
+            speechManager.speakNotice(
+                SceneQAClientError.frameUnavailable.koreanMessage,
+                priority: SpeechPriority(urgency: .medium)
+            )
+            return
+        }
+
+        let hint = currentOnDeviceSensorHint()
+        isSceneQALoading = true
+        hapticManager.play(.modeChanged)
+        speechManager.speakNotice("앞 장면을 확인하고 있어요.", priority: SpeechPriority(urgency: .medium))
+
+        let client = sceneQAClient
+        let ciContext = sceneQAImageContext
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let jpeg = SceneQAImageEncoder.encodeJPEG(frame: snapshot, context: ciContext) else {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.isSceneQALoading = false
+                    self.hapticManager.play(.ocrFailed)
+                    self.speechManager.speakNotice(
+                        SceneQAClientError.frameUnavailable.koreanMessage,
+                        priority: SpeechPriority(urgency: .medium)
+                    )
+                }
+                return
+            }
+
+            do {
+                let result = try await client.describeScene(
+                    jpegData: jpeg,
+                    question: question,
+                    detectorHint: hint
+                )
+                await MainActor.run {
+                    guard let self else { return }
+                    self.isSceneQALoading = false
+                    self.latestSceneQAAnswer = result.answer
+                    self.sceneQAConnectionBadge = result.quotaSummaryBadge
+                    self.hapticManager.play(.readableTextConfirmed)
+                    self.speechManager.speakNotice(result.answer, priority: SpeechPriority(urgency: .high))
+                }
+            } catch let error as SceneQAClientError {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.isSceneQALoading = false
+                    self.latestSceneQAAnswer = error.koreanMessage
+                    if error == .notConfigured {
+                        self.isSceneQASettingsPresented = true
+                    }
+                    self.hapticManager.play(.ocrFailed)
+                    self.speechManager.speakNotice(error.koreanMessage, priority: SpeechPriority(urgency: .medium))
+                }
+            } catch {
+                let fallback = "네트워크 연결이 불안정해 AI 장면 설명을 가져오지 못했어요."
+                await MainActor.run {
+                    guard let self else { return }
+                    self.isSceneQALoading = false
+                    self.latestSceneQAAnswer = fallback
+                    self.hapticManager.play(.ocrFailed)
+                    self.speechManager.speakNotice(fallback, priority: SpeechPriority(urgency: .medium))
+                }
+            }
+        }
+    }
+
+    private func currentOnDeviceSensorHint() -> String? {
+        var parts: [String] = []
+        if let dropOff = activeDropOff {
+            parts.append(String(format: "%@ 약 %.1fm", dropOff.heroHeadline, dropOff.distance))
+        }
+        if let signal = pedestrianSignal {
+            parts.append("보행 신호: \(signal.state.heroHeadline)")
+        }
+        if let box = liveBoxes.first {
+            let info = [box.positionLabel, box.label, box.distanceText].compactMap { $0 }.joined(separator: " ")
+            if !info.isEmpty {
+                parts.append("온디바이스 주요 감지: \(info)")
+            }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 }

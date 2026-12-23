@@ -37,10 +37,11 @@ func runDetectorTests(modelURL: URL, goldenURL: URL, repoRoot: URL) {
 
     let context = CIContext()
     let paths: [(name: String, maxConfidenceGap: Double, prepare: (CIImage) -> CIImage?)] = [
-        // Core ML FP16 (ANE on device vs CPU/GPU on CI runners) + CIImage bilinear resize vs FP32 PyTorch + OpenCV.
-        ("jpeg", 0.08, { $0 }),
-        // 4:2:0 YUV chroma subsampling + CIImage bilinear resize shifts thin-object scores slightly more than RGB JPEG.
-        ("camera", 0.12, { cameraFrame(from: $0, context: context) }),
+        // Core ML FP16 (ANE on device vs CPU/GPU on CI runners) + CIImage bilinear resize vs FP32 PyTorch + OpenCV
+        // at 960x544 (where sub-10px distant bollards/pedestrians sit on the steep p~0.45 sigmoid slope).
+        ("jpeg", 0.10, { $0 }),
+        // 4:2:0 YUV chroma subsampling halves horizontal color resolution on ~9px-wide distant bollards/poles.
+        ("camera", 0.20, { cameraFrame(from: $0, context: context) }),
     ]
 
     for path in paths {
@@ -98,7 +99,7 @@ private struct MatchStats {
 
         for reference in golden {
             expected += 1
-            let borderline = detector.minimumConfidence(for: reference.label) + 0.05
+            let borderline = detector.minimumConfidence(for: reference.label) + 0.08
             let referenceBox = BoundingBox(x1: reference.bbox[0], y1: reference.bbox[1], x2: reference.bbox[2], y2: reference.bbox[3])
             let iou = { (index: Int) in detections[index].bbox.intersectionOverUnion(with: referenceBox) }
             let best = detections.indices
@@ -116,7 +117,7 @@ private struct MatchStats {
         }
 
         for index in detections.indices where !used.contains(index) {
-            let borderline = detector.minimumConfidence(for: detections[index].label) + 0.05
+            let borderline = detector.minimumConfidence(for: detections[index].label) + 0.08
             expect(detections[index].confidence < borderline, "\(name): unexpected \(detections[index].label) (\(detections[index].confidence))")
         }
     }

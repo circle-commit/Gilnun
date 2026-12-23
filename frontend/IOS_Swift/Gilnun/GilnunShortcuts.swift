@@ -53,6 +53,19 @@ struct RepeatLastReadTextIntent: AppIntent {
     }
 }
 
+/// Captures the current camera frame and speaks a concise Korean Gemini AI scene description.
+struct DescribeSceneIntent: AppIntent {
+    static let title: LocalizedStringResource = "AI 앞 장면 설명 듣기"
+    static let description = IntentDescription("현재 카메라 앞 장면을 Gemini AI로 분석해 방향·출입문·표지판·주변 상황을 음성으로 알려줍니다.")
+    static let openAppWhenRun: Bool = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        ShortcutRouter.shared.trigger(.describeScene)
+        return .result()
+    }
+}
+
 /// Registers zero-setup Siri phrases, Action Button shortcuts, and Spotlight actions for Gilnun ("길눈").
 struct GilnunShortcutsProvider: AppShortcutsProvider {
     static var shortcutTileColor: ShortcutTileColor { .orange }
@@ -95,6 +108,16 @@ struct GilnunShortcutsProvider: AppShortcutsProvider {
             ],
             shortTitle: "읽은 문자 다시 듣기",
             systemImageName: "speaker.wave.3.fill"
+        )
+        AppShortcut(
+            intent: DescribeSceneIntent(),
+            phrases: [
+                "\(.applicationName)으로 앞 장면 설명해줘",
+                "\(.applicationName) 앞에 뭐 있는지 알려줘",
+                "\(.applicationName) AI 장면 설명",
+            ],
+            shortTitle: "AI 장면 설명",
+            systemImageName: "sparkles"
         )
     }
 }

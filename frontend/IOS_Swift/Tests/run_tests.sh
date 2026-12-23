@@ -10,6 +10,7 @@ REPO_ROOT="$(cd "$TESTS_DIR/../../.." && pwd)"
 APP_DIR="$REPO_ROOT/frontend/IOS_Swift/Gilnun"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
+export CLANG_MODULE_CACHE_PATH="$WORK_DIR/clang-module-cache"
 
 python3 "$TESTS_DIR/guidance_fixtures.py" "$WORK_DIR/guidance_fixtures.json"
 xcrun coremlcompiler compile "$APP_DIR/SidewalkDetector.mlpackage" "$WORK_DIR" > /dev/null
@@ -31,6 +32,7 @@ xcrun swiftc -swift-version 5 -default-isolation MainActor -O \
     "$APP_DIR/PedestrianSignal.swift" \
     "$APP_DIR/SpatialAudio.swift" \
     "$APP_DIR/ShortcutRouter.swift" \
+    "$APP_DIR/SceneQAService.swift" \
     "$APP_DIR/LiveOCRStatus.swift" \
     "$APP_DIR/OCRFrameAnalyzer.swift" \
     "$APP_DIR/TextStabilityTracker.swift" \
@@ -50,6 +52,7 @@ xcrun swiftc -swift-version 5 -default-isolation MainActor -O \
     "$TESTS_DIR/PedestrianSignalTests.swift" \
     "$TESTS_DIR/SpatialAudioAndHapticTests.swift" \
     "$TESTS_DIR/ShortcutRouterTests.swift" \
+    "$TESTS_DIR/SceneQATests.swift" \
     "$TESTS_DIR/main.swift" \
     -o "$WORK_DIR/GilnunTests"
 
