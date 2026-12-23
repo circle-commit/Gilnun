@@ -43,7 +43,7 @@ from vision.evaluate_app import (
 )
 
 
-DEFAULT_WEIGHTS = Path("runs/sidewalk/yolo11m_31c/weights/best.pt")
+DEFAULT_WEIGHTS = Path("runs/sidewalk/yolo26m_31c/weights/best.pt")
 DEFAULT_DATA = Path("datasets/yolo_sidewalk/data.yaml")
 DEFAULT_OUT = Path("runs/error_analysis")
 MATCH_IOU = 0.5

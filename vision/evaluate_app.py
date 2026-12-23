@@ -43,7 +43,7 @@ from vision.thresholds import (
 
 DEFAULT_DATA = Path("datasets/yolo_sidewalk/data.yaml")
 # The model in the app; pass --weights to score a new one against it.
-DEFAULT_WEIGHTS = Path("runs/sidewalk/yolo11m_31c/weights/best.pt")
+DEFAULT_WEIGHTS = Path("runs/sidewalk/yolo26m_31c/weights/best.pt")
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
 
 # Same settings as frontend/IOS_Swift/Gilnun/ObjectDetector.swift and SceneAnalyzer.swift.
@@ -68,6 +68,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--min-area", type=float, default=APP_MIN_AREA, help="Smallest box, as a fraction of the view.")
     parser.add_argument("--imgsz", type=int, default=APP_IMAGE_SIZE, help="Model input size (long side).")
     parser.add_argument("--match-iou", type=float, default=0.5, help="IoU needed for a detection to match a label.")
+    parser.add_argument(
+        "--nms-free",
+        action="store_true",
+        help="Use YOLO26's NMS-free 1:1 head (nms=False) instead of external NMS (nms=None).",
+    )
     parser.add_argument("--full-frame", action="store_true", help="Use the whole image instead of the portrait crop.")
     parser.add_argument("--limit", type=int, default=None, help="Evaluate only the first N images (quick check).")
     parser.add_argument("--device", default=None, help="'0', 'mps', or 'cpu'. Auto-detected by default.")
@@ -238,15 +243,17 @@ def main() -> None:
 
         predict_conf = args.conf if args.conf is not None else NMS_CONFIDENCE_THRESHOLD
         predict_max_det = APP_MAX_DETECTIONS if args.conf is not None else 100
-        result = model.predict(
-            view,
-            imgsz=args.imgsz,
-            conf=predict_conf,
-            iou=APP_NMS_IOU,
-            max_det=predict_max_det,
-            device=device,
-            verbose=False,
-        )[0]
+        predict_kwargs = {
+            "imgsz": args.imgsz,
+            "conf": predict_conf,
+            "iou": APP_NMS_IOU,
+            "max_det": predict_max_det,
+            "device": device,
+            "verbose": False,
+        }
+        if args.nms_free:
+            predict_kwargs["nms"] = False
+        result = model.predict(view, **predict_kwargs)[0]
         raw_hits = [
             (int(cls), float(score), tuple(float(v) for v in xyxy))
             for cls, score, xyxy in zip(result.boxes.cls, result.boxes.conf, result.boxes.xyxy.tolist())
@@ -283,6 +290,7 @@ def main() -> None:
         "class_thresholds": None if args.conf is not None else CLASS_CONFIDENCE_THRESHOLDS,
         "min_area": args.min_area,
         "imgsz": args.imgsz,
+        "nms_mode": "nms_free_one2one" if args.nms_free else "external_nms_one2many",
         "classes": {},
     }
     print(f"\n{'class':<16}{'labels':>8}{'recall':>9}{'precision':>11}")

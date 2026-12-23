@@ -1,0 +1,205 @@
+{
+  "weights": "/content/drive/MyDrive/gilnun_sidewalk/yolo26m_31c_v1/weights/best.pt",
+  "split": "ext_test",
+  "images": 1094,
+  "conf": "per_class",
+  "class_thresholds": {
+    "person": 0.42,
+    "car": 0.35,
+    "truck": 0.25,
+    "bus": 0.25,
+    "bicycle": 0.28,
+    "motorcycle": 0.25,
+    "scooter": 0.35,
+    "wheelchair": 0.25,
+    "stroller": 0.25,
+    "traffic_light": 0.3,
+    "traffic_sign": 0.3,
+    "pole": 0.45,
+    "bollard": 0.3,
+    "bench": 0.25,
+    "tree_trunk": 0.48,
+    "movable_signage": 0.55,
+    "potted_plant": 0.3,
+    "parking_meter": 0.3,
+    "stop": 0.3,
+    "table": 0.42,
+    "barricade": 0.3,
+    "chair": 0.42,
+    "fire_hydrant": 0.25,
+    "kiosk": 0.3,
+    "carrier": 0.42,
+    "dog": 0.25,
+    "traffic_light_controller": 0.3,
+    "power_controller": 0.3,
+    "traffic_cone": 0.32,
+    "trash": 0.42,
+    "trash_bin": 0.22
+  },
+  "min_area": 0.01,
+  "imgsz": 960,
+  "nms_mode": "nms_free_one2one",
+  "classes": {
+    "person": {
+      "labels": 377,
+      "tp": 247,
+      "fp": 22,
+      "recall": 0.6551724137931034,
+      "precision": 0.9182156133828996
+    },
+    "car": {
+      "labels": 415,
+      "tp": 352,
+      "fp": 57,
+      "recall": 0.8481927710843373,
+      "precision": 0.8606356968215159
+    },
+    "truck": {
+      "labels": 36,
+      "tp": 12,
+      "fp": 4,
+      "recall": 0.3333333333333333,
+      "precision": 0.75
+    },
+    "bus": {
+      "labels": 51,
+      "tp": 35,
+      "fp": 13,
+      "recall": 0.6862745098039216,
+      "precision": 0.7291666666666666
+    },
+    "bicycle": {
+      "labels": 50,
+      "tp": 33,
+      "fp": 12,
+      "recall": 0.66,
+      "precision": 0.7333333333333333
+    },
+    "motorcycle": {
+      "labels": 65,
+      "tp": 46,
+      "fp": 6,
+      "recall": 0.7076923076923077,
+      "precision": 0.8846153846153846
+    },
+    "scooter": {
+      "labels": 17,
+      "tp": 15,
+      "fp": 0,
+      "recall": 0.8823529411764706,
+      "precision": 1.0
+    },
+    "wheelchair": {
+      "labels": 78,
+      "tp": 58,
+      "fp": 6,
+      "recall": 0.7435897435897436,
+      "precision": 0.90625
+    },
+    "traffic_light": {
+      "labels": 17,
+      "tp": 7,
+      "fp": 3,
+      "recall": 0.4117647058823529,
+      "precision": 0.7
+    },
+    "traffic_sign": {
+      "labels": 21,
+      "tp": 18,
+      "fp": 9,
+      "recall": 0.8571428571428571,
+      "precision": 0.6666666666666666
+    },
+    "bench": {
+      "labels": 47,
+      "tp": 15,
+      "fp": 6,
+      "recall": 0.3191489361702128,
+      "precision": 0.7142857142857143
+    },
+    "potted_plant": {
+      "labels": 38,
+      "tp": 18,
+      "fp": 2,
+      "recall": 0.47368421052631576,
+      "precision": 0.9
+    },
+    "parking_meter": {
+      "labels": 8,
+      "tp": 4,
+      "fp": 1,
+      "recall": 0.5,
+      "precision": 0.8
+    },
+    "table": {
+      "labels": 51,
+      "tp": 18,
+      "fp": 8,
+      "recall": 0.35294117647058826,
+      "precision": 0.6923076923076923
+    },
+    "barricade": {
+      "labels": 256,
+      "tp": 187,
+      "fp": 59,
+      "recall": 0.73046875,
+      "precision": 0.7601626016260162
+    },
+    "chair": {
+      "labels": 88,
+      "tp": 29,
+      "fp": 7,
+      "recall": 0.32954545454545453,
+      "precision": 0.8055555555555556
+    },
+    "fire_hydrant": {
+      "labels": 21,
+      "tp": 21,
+      "fp": 1,
+      "recall": 1.0,
+      "precision": 0.9545454545454546
+    },
+    "carrier": {
+      "labels": 36,
+      "tp": 12,
+      "fp": 0,
+      "recall": 0.3333333333333333,
+      "precision": 1.0
+    },
+    "dog": {
+      "labels": 59,
+      "tp": 40,
+      "fp": 5,
+      "recall": 0.6779661016949152,
+      "precision": 0.8888888888888888
+    },
+    "traffic_cone": {
+      "labels": 55,
+      "tp": 14,
+      "fp": 0,
+      "recall": 0.2545454545454545,
+      "precision": 1.0
+    },
+    "trash": {
+      "labels": 204,
+      "tp": 149,
+      "fp": 26,
+      "recall": 0.7303921568627451,
+      "precision": 0.8514285714285714
+    },
+    "trash_bin": {
+      "labels": 25,
+      "tp": 19,
+      "fp": 3,
+      "recall": 0.76,
+      "precision": 0.8636363636363636
+    }
+  },
+  "overall": {
+    "labels": 2015,
+    "tp": 1349,
+    "fp": 250,
+    "recall": 0.6694789081885856,
+    "precision": 0.8436522826766729
+  }
+}

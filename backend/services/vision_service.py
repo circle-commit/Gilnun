@@ -18,7 +18,7 @@ _DEFAULT_MODEL_PATH = (
     _REPO_ROOT
     / "runs"
     / "sidewalk"
-    / "yolo11m_31c"
+    / "yolo26m_31c"
     / "weights"
     / "best.pt"
 )

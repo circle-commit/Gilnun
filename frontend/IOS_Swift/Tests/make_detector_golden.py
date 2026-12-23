@@ -27,7 +27,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from vision.thresholds import NMS_CONFIDENCE_THRESHOLD, minimum_confidence  # noqa: E402
 
-WEIGHTS = REPO_ROOT / "runs/sidewalk/yolo11m_31c/weights/best.pt"
+WEIGHTS = REPO_ROOT / "runs/sidewalk/yolo26m_31c/weights/best.pt"
 IMAGES_DIR = REPO_ROOT / "test_images"
 OUTPUT = Path(__file__).resolve().parent / "detector_golden.json"
 

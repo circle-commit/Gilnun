@@ -38,11 +38,35 @@ DEFAULT_BASE_WEIGHTS = Path("runs/sidewalk/yolo11m_sidewalk/weights/best.pt")
 DEFAULT_DATA = Path("datasets/colab_finetune/data_finetune.yaml")
 DEFAULT_PROJECT = Path("runs/sidewalk")
 DEFAULT_NAME = "yolo11m_finetune"
+OFFICIAL_PRETRAINED_PREFIXES = ("yolo11", "yolo12", "yolo26", "yolov8", "yolov9", "yolov10")
+
+# Normalize COCO-80 class names (spaces / semantic equivalents) so Ultralytics `_remap_cls_by_names`
+# transfers all 16 matching classes into our 31-class sidewalk taxonomy across both `cv3` and `one2one_cv3`.
+PRETRAINED_CLASS_ALIASES: dict[str, str] = {
+    "traffic light": "traffic_light",
+    "fire hydrant": "fire_hydrant",
+    "stop sign": "traffic_sign",  # Road stop sign -> traffic_sign (never Korean bus stop `stop`)
+    "parking meter": "parking_meter",
+    "potted plant": "potted_plant",
+    "dining table": "table",
+    "suitcase": "carrier",
+}
+
+
+def is_auto_downloadable_weights(weights: Path) -> bool:
+    """Return True when `weights` names an official Ultralytics hub checkpoint (e.g. `yolo26m.pt`)."""
+
+    return len(weights.parts) == 1 and weights.suffix == ".pt" and weights.name.lower().startswith(OFFICIAL_PRETRAINED_PREFIXES)
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Fine-tune the sidewalk YOLO11m detector with head preservation.")
-    parser.add_argument("--weights", type=Path, default=DEFAULT_BASE_WEIGHTS, help="Trained 28-class best.pt.")
+    parser = argparse.ArgumentParser(description="Fine-tune a sidewalk YOLO11/YOLO26 detector.")
+    parser.add_argument(
+        "--weights",
+        type=Path,
+        default=DEFAULT_BASE_WEIGHTS,
+        help="Base checkpoint path or official Ultralytics model (e.g. yolo26m.pt).",
+    )
     parser.add_argument("--data", type=Path, default=DEFAULT_DATA, help="Target YOLO data.yaml (28 or 31 classes).")
     parser.add_argument("--project", type=Path, default=DEFAULT_PROJECT, help="Output project folder (e.g. Drive path).")
     parser.add_argument("--name", default=DEFAULT_NAME, help="Run name under --project.")
@@ -51,16 +75,17 @@ def parse_args() -> argparse.Namespace:
         "--head-warmup-epochs",
         type=int,
         default=2,
-        help="Backbone-frozen warmup epochs when new classes are added (0 to skip).",
+        help="Backbone-frozen warmup epochs when new classes are added to an existing domain model (0 to skip).",
     )
+    parser.add_argument("--warmup-epochs", type=float, default=1.0, help="LR warmup epochs during full fine-tuning.")
     parser.add_argument("--imgsz", type=int, default=960, help="Training image size.")
     parser.add_argument(
         "--batch",
         type=int,
         default=0,
-        help="Batch size (0 = auto-detect from GPU VRAM: 128 on 80GB, 64 on 40GB A100, 32 on L4, 16 on T4).",
+        help="Batch size (0 = auto-detect from GPU VRAM and model family).",
     )
-    parser.add_argument("--optimizer", default="auto", help="Ultralytics optimizer ('auto', 'AdamW', 'SGD').")
+    parser.add_argument("--optimizer", default="auto", help="Ultralytics optimizer ('auto', 'MuSGD', 'AdamW', 'SGD').")
     parser.add_argument("--lr0", type=float, default=0.0015, help="Initial learning rate for full fine-tuning.")
     parser.add_argument("--lrf", type=float, default=0.05, help="Final cosine learning-rate fraction.")
     parser.add_argument("--close-mosaic", type=int, default=4, help="Disable mosaic in the last N epochs.")
@@ -72,8 +97,8 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def auto_batch_size(device: str, imgsz: int = 640) -> int:
-    """Pick a safe high-throughput batch size for YOLO11m scaled to `imgsz` and available GPU VRAM."""
+def auto_batch_size(device: str, imgsz: int = 640, weights_hint: str = "") -> int:
+    """Pick a safe high-throughput batch size scaled to `imgsz`, model family, and available GPU VRAM."""
 
     if device in {"cpu", "mps"} or not torch.cuda.is_available():
         return 8 if imgsz > 640 else 16
@@ -91,13 +116,12 @@ def auto_batch_size(device: str, imgsz: int = 640) -> int:
     else:
         base_batch = 16   # Colab T4 15GB
 
-    if imgsz > 640:
-        area_scale = (640.0 / float(imgsz)) ** 2
-        scaled = base_batch * area_scale
-        step = 8 if scaled >= 16 else 4
-        batch = max(4, int(scaled // step) * step)
-    else:
-        batch = base_batch
+    # YOLO26 dual-head E2ELoss + attention-upgraded C3k2 neck uses ~15% more activation memory than YOLO11.
+    arch_scale = 0.85 if "yolo26" in str(weights_hint).lower() else 1.0
+    area_scale = (640.0 / float(imgsz)) ** 2 if imgsz > 640 else 1.0
+    scaled = base_batch * area_scale * arch_scale
+    step = 8 if scaled >= 16 else 4
+    batch = max(4, int(scaled // step) * step)
     gpu_name = torch.cuda.get_device_name(gpu_index)
     print(f"Auto-selected batch={batch} for {gpu_name} ({vram_gib:.1f} GiB VRAM, imgsz={imgsz}).")
     return batch
@@ -128,21 +152,63 @@ def build_warmstart_checkpoint(base_weights: Path, target_names: list[str], out_
 
     src_yolo = YOLO(str(base_weights))
     src_model = src_yolo.model
-    src_nc = int(src_model.nc)
+    src_nc = int(getattr(src_model, "nc", None) or getattr(src_model.model[-1], "nc", None) or len(src_model.names))
     dst_nc = len(target_names)
+    src_names = [src_model.names[i] for i in range(src_nc)]
 
-    if dst_nc < src_nc:
-        raise ValueError(f"Target data.yaml has fewer classes ({dst_nc}) than base checkpoint ({src_nc}).")
-    if dst_nc == src_nc:
-        print(f"Class count unchanged ({src_nc} classes); fine-tuning directly from {base_weights}.")
+    if dst_nc == src_nc and target_names == src_names:
+        print(f"Class taxonomy unchanged ({src_nc} classes); fine-tuning directly from {base_weights}.")
         return base_weights, False
 
-    src_names = [src_model.names[i] for i in range(src_nc)]
-    if target_names[:src_nc] != src_names:
-        raise ValueError(
-            f"First {src_nc} classes in data.yaml must match the base checkpoint order.\n"
-            f"Expected: {src_names}\nGot:      {target_names[:src_nc]}"
+    if dst_nc > src_nc and target_names[:src_nc] == src_names:
+        # Prefix-preserving expansion of an existing sidewalk checkpoint (e.g. 28c -> 31c).
+        pass
+    else:
+        # Cross-taxonomy or next-gen architecture transfer (e.g. COCO 80-class yolo26m.pt -> 31-class sidewalk).
+        # Normalize known COCO space/synonym names on an unfused checkpoint copy so Ultralytics 8.4+ `cls_remap`
+        # transfers all 16 overlapping classes across both `cv3` and `one2one_cv3`.
+        target_set = set(target_names)
+        remapped_src_names: dict[int, str] = {}
+        alias_applied = False
+        for idx, raw_name in enumerate(src_names):
+            norm_key = raw_name.strip().lower()
+            mapped = PRETRAINED_CLASS_ALIASES.get(norm_key, raw_name)
+            if mapped in target_set and mapped != raw_name:
+                alias_applied = True
+                remapped_src_names[idx] = mapped
+            else:
+                remapped_src_names[idx] = raw_name
+
+        overlap = [name for name in target_names if name in set(remapped_src_names.values())]
+        if alias_applied:
+            aliased_model = copy.deepcopy(src_model)
+            aliased_model.names = remapped_src_names
+            out_pt.parent.mkdir(parents=True, exist_ok=True)
+            torch.save(
+                {
+                    "epoch": -1,
+                    "best_fitness": None,
+                    "model": aliased_model.half(),
+                    "ema": None,
+                    "updates": None,
+                    "optimizer": None,
+                    "train_args": {},
+                    "date": None,
+                    "version": None,
+                },
+                out_pt,
+            )
+            print(
+                f"Cross-taxonomy pretrained transfer from {base_weights} -> {out_pt} ({src_nc} -> {dst_nc} classes);\n"
+                f"  Normalized COCO aliases so cls_remap preserves {len(overlap)}/{dst_nc} classes: {', '.join(overlap)}"
+            )
+            return out_pt, False
+
+        print(
+            f"Cross-taxonomy pretrained transfer from {base_weights} ({src_nc} classes -> {dst_nc} classes);\n"
+            f"  Ultralytics cls_remap will preserve {len(overlap)}/{dst_nc} overlapping classes: {', '.join(overlap)}"
         )
+        return base_weights, False
 
     cfg = copy.deepcopy(dict(src_model.yaml))
     cfg["nc"] = dst_nc
@@ -198,7 +264,7 @@ def finetune() -> None:
         print(f"Fine-tuning complete. Best checkpoint: {Path(model.trainer.save_dir) / 'weights' / 'best.pt'}")
         return
 
-    if not args.weights.exists():
+    if not args.weights.exists() and not is_auto_downloadable_weights(args.weights):
         raise FileNotFoundError(f"Base checkpoint not found: {args.weights}")
     data_path = args.data.resolve()
     if not data_path.exists():
@@ -209,7 +275,7 @@ def finetune() -> None:
     target_names = [names_dict[i] for i in range(len(names_dict))]
 
     device = args.device or default_device()
-    batch = args.batch if args.batch > 0 else auto_batch_size(device, imgsz=args.imgsz)
+    batch = args.batch if args.batch > 0 else auto_batch_size(device, imgsz=args.imgsz, weights_hint=str(args.weights))
     amp = device not in {"cpu", "mps"}
 
     warmstart_path = project / f"{args.name}_warmstart.pt"
@@ -268,7 +334,7 @@ def finetune() -> None:
         lr0=args.lr0,
         lrf=args.lrf,
         cos_lr=True,
-        warmup_epochs=1.0,
+        warmup_epochs=args.warmup_epochs,
         close_mosaic=args.close_mosaic,
         degrees=5.0,  # Slight phone tilt while walking.
         fliplr=0.5,

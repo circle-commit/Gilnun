@@ -17,7 +17,7 @@ import numpy as np
 from ultralytics import YOLO
 
 
-DEFAULT_WEIGHTS = Path("runs/sidewalk/yolo11m_31c/weights/best.pt")
+DEFAULT_WEIGHTS = Path("runs/sidewalk/yolo26m_31c/weights/best.pt")
 DEFAULT_OUTPUT = Path("frontend/IOS_Swift/Gilnun/SidewalkDetector.mlpackage")
 
 # The app analyzes upright portrait frames (1080x1920). A 960x544 (height x width)

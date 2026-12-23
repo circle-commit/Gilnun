@@ -15,7 +15,7 @@ from vision.device import default_device
 
 
 DEFAULT_DATA = Path("datasets/yolo_sidewalk/data.yaml")
-DEFAULT_WEIGHTS = Path("runs/sidewalk/yolo11m_31c/weights/best.pt")
+DEFAULT_WEIGHTS = Path("runs/sidewalk/yolo26m_31c/weights/best.pt")
 
 
 def parse_args() -> argparse.Namespace:

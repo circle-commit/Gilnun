@@ -1308,7 +1308,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         let ciContext = sceneQAImageContext
         Task.detached(priority: .userInitiated) { [weak self] in
             guard let jpeg = SceneQAImageEncoder.encodeJPEG(frame: snapshot, context: ciContext) else {
-                await MainActor.run {
+                await MainActor.run { [weak self] in
                     guard let self else { return }
                     self.isSceneQALoading = false
                     self.hapticManager.play(.ocrFailed)
@@ -1326,7 +1326,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
                     question: question,
                     detectorHint: hint
                 )
-                await MainActor.run {
+                await MainActor.run { [weak self] in
                     guard let self else { return }
                     self.isSceneQALoading = false
                     self.latestSceneQAAnswer = result.answer
@@ -1335,7 +1335,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
                     self.speechManager.speakNotice(result.answer, priority: SpeechPriority(urgency: .high))
                 }
             } catch let error as SceneQAClientError {
-                await MainActor.run {
+                await MainActor.run { [weak self] in
                     guard let self else { return }
                     self.isSceneQALoading = false
                     self.latestSceneQAAnswer = error.koreanMessage
@@ -1347,7 +1347,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
                 }
             } catch {
                 let fallback = "네트워크 연결이 불안정해 AI 장면 설명을 가져오지 못했어요."
-                await MainActor.run {
+                await MainActor.run { [weak self] in
                     guard let self else { return }
                     self.isSceneQALoading = false
                     self.latestSceneQAAnswer = fallback

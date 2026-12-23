@@ -21,7 +21,7 @@ from ultralytics import YOLO
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_WEIGHTS = REPO_ROOT / "runs/sidewalk/yolo11m_31c/weights/best.pt"
+DEFAULT_WEIGHTS = REPO_ROOT / "runs/sidewalk/yolo26m_31c/weights/best.pt"
 DEFAULT_OUTPUT = REPO_ROOT / "frontend/Android/app/src/main/assets/sidewalk_detector.onnx"
 
 # Upright portrait frames at imgsz=960, as in PyTorch rect inference (see export_coreml.py).
@@ -77,7 +77,11 @@ def export() -> None:
         raise FileNotFoundError(f"YOLO checkpoint not found: {args.weights}")
 
     model = YOLO(str(args.weights))
-    exported = Path(model.export(format="onnx", imgsz=list(args.imgsz), opset=17, simplify=True, nms=False))
+    # In Ultralytics 8.4+, `nms=None` exports raw `(1, 4+nc, anchors)` one-to-many predictions
+    # for app-side NMS (`ObjectDetector.kt`), whereas `nms=False` selects YOLO26's `(1, max_det, 6)`
+    # NMS-free one-to-one TopK head. Keep `nms=None` so YOLO11 and YOLO26 share the exact same
+    # ONNX output tensor contract.
+    exported = Path(model.export(format="onnx", imgsz=list(args.imgsz), opset=17, simplify=True, nms=None))
 
     onnx_model = onnx.load(str(exported))
     converted = store_weights_as_float16(onnx_model)
@@ -85,6 +89,11 @@ def export() -> None:
     names = {prop.key: prop.value for prop in onnx_model.metadata_props}.get("names", "")
     if not names:
         raise RuntimeError("exported model has no class names in its metadata")
+    out_dims = [
+        d.dim_value for d in onnx_model.graph.output[0].type.tensor_type.shape.dim
+    ]
+    if len(out_dims) != 3 or out_dims[0] != 1 or out_dims[1] < 5:
+        raise RuntimeError(f"unexpected ONNX output shape {out_dims}; ObjectDetector.kt expects [1, 4+nc, anchors]")
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     onnx.save(onnx_model, str(args.output))

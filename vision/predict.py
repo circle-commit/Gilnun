@@ -19,7 +19,7 @@ from vision.thresholds import NMS_CONFIDENCE_THRESHOLD, minimum_confidence
 from vision.tracker_logic import ApproachTracker, Detection
 
 
-DEFAULT_WEIGHTS = Path("runs/sidewalk/yolo11m_31c/weights/best.pt")
+DEFAULT_WEIGHTS = Path("runs/sidewalk/yolo26m_31c/weights/best.pt")
 
 
 @dataclass(frozen=True)
