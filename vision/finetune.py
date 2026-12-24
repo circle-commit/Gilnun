@@ -88,6 +88,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--optimizer", default="auto", help="Ultralytics optimizer ('auto', 'MuSGD', 'AdamW', 'SGD').")
     parser.add_argument("--lr0", type=float, default=0.0015, help="Initial learning rate for full fine-tuning.")
     parser.add_argument("--lrf", type=float, default=0.05, help="Final cosine learning-rate fraction.")
+    parser.add_argument("--weight-decay", type=float, default=0.0005, help="Optimizer weight decay regularization.")
+    parser.add_argument("--hsv-v", type=float, default=0.4, help="HSV-Value brightness augmentation fraction (night/low-light).")
     parser.add_argument("--close-mosaic", type=int, default=4, help="Disable mosaic in the last N epochs.")
     parser.add_argument("--patience", type=int, default=6, help="Early stopping patience.")
     parser.add_argument("--workers", type=int, default=min(12, os.cpu_count() or 4), help="Dataloader workers.")
@@ -333,6 +335,8 @@ def finetune() -> None:
         optimizer=args.optimizer,
         lr0=args.lr0,
         lrf=args.lrf,
+        weight_decay=args.weight_decay,
+        hsv_v=args.hsv_v,
         cos_lr=True,
         warmup_epochs=args.warmup_epochs,
         close_mosaic=args.close_mosaic,

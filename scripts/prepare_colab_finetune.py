@@ -153,9 +153,12 @@ KOREAN_ONLY_PSEUDO_BLOCK: set[str] = {
     "movable_signage",           # Korean standing store signboard (입간판)
 }
 
-# Exhaustively human-annotated classes per external dataset prefix (`EXT_*` and `EXTW_*` weak-class delta).
+# Exhaustively human-annotated classes per external dataset prefix (`EXT_*`, `EXTW_*`, and `EXT3_*` deltas).
 EXT_EXHAUSTIVE_BY_PREFIX: dict[str, set[str]] = {
     "EXT_BDD_": {
+        "person", "car", "truck", "bus", "bicycle", "motorcycle", "traffic_light", "traffic_sign",
+    },
+    "EXT3_BDD_": {
         "person", "car", "truck", "bus", "bicycle", "motorcycle", "traffic_light", "traffic_sign",
     },
     "EXT_EXD_": {
@@ -181,6 +184,28 @@ EXT_EXHAUSTIVE_BY_PREFIX: dict[str, set[str]] = {
         "person", "car", "truck", "bus", "bicycle", "motorcycle", "traffic_light", "traffic_sign",
         "bench", "potted_plant", "parking_meter", "table", "chair", "fire_hydrant", "carrier", "dog",
     },
+    "EXT3_COCO_": {
+        "person", "car", "truck", "bus", "bicycle", "motorcycle", "traffic_light", "traffic_sign",
+        "bench", "potted_plant", "parking_meter", "table", "chair", "fire_hydrant", "carrier", "dog",
+    },
+}
+
+# Clutter-prone indoor/foliage classes that must never be pseudo-labeled onto sparse external images (`EXT_OID_*`, `EXT_TACO_*`).
+NON_EXHAUSTIVE_EXT_PSEUDO_BLOCK: set[str] = {
+    "potted_plant",
+    "dog",
+    "table",
+    "chair",
+    "trash",
+}
+
+# Classes monitored for false-positive hallucinations on exhaustive `IN_*` and `EXT*_COCO_*` train frames.
+EXHAUSTIVE_HARD_FP_CLASSES: set[str] = {
+    "potted_plant",
+    "dog",
+    "table",
+    "bollard",
+    "traffic_cone",
 }
 
 WEAK_HARD_MINE_CLASSES: set[str] = {
@@ -195,6 +220,11 @@ WEAK_HARD_MINE_CLASSES: set[str] = {
     "stroller",
     "bench",
     "chair",
+    "table",
+    "carrier",
+    "truck",
+    "bus",
+    "traffic_light",
 }
 
 EXT_TEST_SCORED_BY_PREFIX: dict[str, list[str]] = {
@@ -762,11 +792,12 @@ def blocked_pseudo_classes_for_stem(
         if not (set(NEW_CLASSES) & teacher_class_set):
             return None
         return set(BASE_CLASSES)
-    if stem.startswith(("EXT_", "EXTW_")):
+    if stem.startswith(("EXT_", "EXTW_", "EXT3_")):
         for prefix, exhaustive_set in EXT_EXHAUSTIVE_BY_PREFIX.items():
             if stem.startswith(prefix):
-                return exhaustive_set | KOREAN_ONLY_PSEUDO_BLOCK
-        return (present_gt_names or set()) | KOREAN_ONLY_PSEUDO_BLOCK
+                extra = NON_EXHAUSTIVE_EXT_PSEUDO_BLOCK if prefix.endswith("_TACO_") else set()
+                return exhaustive_set | KOREAN_ONLY_PSEUDO_BLOCK | extra
+        return (present_gt_names or set()) | KOREAN_ONLY_PSEUDO_BLOCK | NON_EXHAUSTIVE_EXT_PSEUDO_BLOCK
     return set()
 
 
@@ -828,7 +859,7 @@ def pseudo_label_frames(args: argparse.Namespace, active_ids: dict[str, int]) ->
             ig_boxes = _read_yolo_boxes(ign_path)
             stem = img_path.stem
             is_fp = stem.startswith("FP_")
-            is_ext = stem.startswith(("EXT_", "EXTW_"))
+            is_ext = stem.startswith(("EXT_", "EXTW_", "EXT3_"))
             is_bbox = stem.startswith("Bbox_")
             present_gt_names = {id_to_active_name[c] for c, *_ in gt_boxes if c in id_to_active_name}
             blocked_classes = blocked_pseudo_classes_for_stem(stem, teacher_class_set, present_gt_names) or set()
@@ -941,14 +972,19 @@ def mine_hard_training_frames(args: argparse.Namespace, active_ids: dict[str, in
         return set(), set()
 
     weak_ids = {active_ids[c] for c in WEAK_HARD_MINE_CLASSES if c in active_ids}
-    candidates: list[tuple[Path, list[tuple[int, float, float, float, float]], bool]] = []
+    fp_watch_ids = {active_ids[c] for c in EXHAUSTIVE_HARD_FP_CLASSES if c in active_ids}
+    candidates: list[tuple[Path, list[tuple[int, float, float, float, float]], bool, bool]] = []
     for img_path in sorted(train_dir.glob("*.jpg")):
-        lbl_path = args.output / "labels" / "train" / f"{img_path.stem}.txt"
+        stem = img_path.stem
+        lbl_path = args.output / "labels" / "train" / f"{stem}.txt"
         gt_boxes = _read_yolo_boxes(lbl_path)
-        if not gt_boxes and img_path.stem.startswith(("IN_", "NEG_")):
-            candidates.append((img_path, [], True))
-        elif any(c in weak_ids and _box_area((x1, y1, x2, y2)) >= 0.003 for c, x1, y1, x2, y2 in gt_boxes):
-            candidates.append((img_path, gt_boxes, False))
+        is_exhaustive_indoor_or_coco = stem.startswith(("IN_", "EXT_COCO_", "EXTW_COCO_", "EXT3_COCO_"))
+        if not gt_boxes and stem.startswith(("IN_", "NEG_")):
+            candidates.append((img_path, [], True, False))
+        elif is_exhaustive_indoor_or_coco or any(
+            c in weak_ids and _box_area((x1, y1, x2, y2)) >= 0.003 for c, x1, y1, x2, y2 in gt_boxes
+        ):
+            candidates.append((img_path, gt_boxes, False, is_exhaustive_indoor_or_coco))
 
     if not candidates:
         return set(), set()
@@ -970,7 +1006,7 @@ def mine_hard_training_frames(args: argparse.Namespace, active_ids: dict[str, in
             device=device,
             verbose=False,
         )
-        for (img_path, gt_boxes, is_empty_neg), res in zip(batch, results):
+        for (img_path, gt_boxes, is_empty_neg, check_exhaustive_fp), res in zip(batch, results):
             preds: list[tuple[int, float, tuple[float, float, float, float]]] = []
             if res.boxes is not None and len(res.boxes):
                 for cls_t, conf_t, xyxyn_t in zip(res.boxes.cls, res.boxes.conf, res.boxes.xyxyn.tolist()):
@@ -982,6 +1018,15 @@ def mine_hard_training_frames(args: argparse.Namespace, active_ids: dict[str, in
                 if any(conf >= 0.30 for _cid, conf, _b in preds):
                     hard_fp.add(img_path.stem)
                 continue
+
+            if check_exhaustive_fp:
+                present_cids = {cid for cid, *_ in gt_boxes}
+                ign_boxes = _read_yolo_boxes(args.output / "ignore" / "train" / f"{img_path.stem}.txt")
+                for pcid, pconf, pbox in preds:
+                    if pcid in fp_watch_ids and pcid not in present_cids and pconf >= 0.30:
+                        if not any(_overlaps(pbox, tuple(ib[1:])) for ib in ign_boxes):
+                            hard_fp.add(img_path.stem)
+                            break
 
             for gt_cid, gx1, gy1, gx2, gy2 in gt_boxes:
                 if gt_cid not in weak_ids or _box_area((gx1, gy1, gx2, gy2)) < 0.003:
@@ -1051,6 +1096,8 @@ def write_lists_and_configs(args: argparse.Namespace, active_classes: list[str],
                 factor = min(args.max_repeat, max(factor, indoor_pos_repeat))
             if stem in hard_fn_stems:
                 factor = min(args.max_repeat, factor * 1.75)
+            if stem in hard_fp_stems:
+                factor = min(args.max_repeat, factor * 1.65)
         elif stem.startswith(("IN_", "NEG_")):
             factor = max(1.0, args.neg_repeat)
             if stem in hard_fp_stems:
@@ -1155,11 +1202,12 @@ def write_lists_and_configs(args: argparse.Namespace, active_classes: list[str],
 
     neg_train = sum(1 for p, s in classes_by_img.items() if not s)
     in_train = sum(1 for p in classes_by_img if p.stem.startswith(("IN_", "NEG_")))
-    ext_train = sum(1 for p in classes_by_img if p.stem.startswith(("EXT_", "EXTW_")))
+    ext_train = sum(1 for p in classes_by_img if p.stem.startswith(("EXT_", "EXTW_", "EXT3_")))
     extw_train = sum(1 for p in classes_by_img if p.stem.startswith("EXTW_"))
+    ext3_train = sum(1 for p in classes_by_img if p.stem.startswith("EXT3_"))
     print(f"\n=== Dataset Summary ({args.output}) ===")
     print(
-        f"Unique train: {len(train_imgs)} (external multi-domain: {ext_train} [weak-delta: {extw_train}], "
+        f"Unique train: {len(train_imgs)} (external multi-domain: {ext_train} [weak-v2: {extw_train}, night-indoor-v3: {ext3_train}], "
         f"empty-label background: {neg_train}, indoor/hard-neg: {in_train}, "
         f"hard_fn={len(hard_fn_stems)}, hard_fp={len(hard_fp_stems)}) -> balanced epoch entries: {len(balanced_lines)}"
     )

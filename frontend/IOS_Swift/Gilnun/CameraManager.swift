@@ -33,6 +33,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     /// Downward step, curb drop, or descending staircase detected ahead by LiDAR.
     @Published var activeDropOff: GroundDropOff?
     /// Dense monocular/fused depth safe bypass corridor & unclassified wall/door/dark obstacle.
+    @Published var activeCorridorProfile: DepthCorridorProfile?
     @Published var activeBypassDirection: BypassDirection = .straight
     @Published var activeUnclassifiedBarrier: UnclassifiedBarrier?
     /// True once live frames are actually being analyzed (false while the camera starts).
@@ -249,6 +250,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             brailleMask = .empty
             pedestrianSignal = nil
             activeDropOff = nil
+            activeCorridorProfile = nil
             activeBypassDirection = .straight
             activeUnclassifiedBarrier = nil
             hapticManager.stopRepeatingPulses()
@@ -262,6 +264,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             brailleMask = .empty
             pedestrianSignal = nil
             activeDropOff = nil
+            activeCorridorProfile = nil
             activeBypassDirection = .straight
             activeUnclassifiedBarrier = nil
             startOCRPulses(.searching)
@@ -600,6 +603,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         brailleMask = .empty
         pedestrianSignal = nil
         activeDropOff = nil
+        activeCorridorProfile = nil
         if currentMode == .textDescription {
             liveOCRStatus = .unavailable
         }
@@ -1108,6 +1112,9 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             }
             if self.activeDropOff != result.groundDropOff {
                 self.activeDropOff = result.groundDropOff
+            }
+            if self.activeCorridorProfile != result.corridorProfile {
+                self.activeCorridorProfile = result.corridorProfile
             }
             let nextBypass = result.corridorProfile?.safeBypass ?? .straight
             if self.activeBypassDirection != nextBypass {

@@ -351,7 +351,7 @@ nonisolated enum OnDeviceSceneSummarizer {
         }
 
         if includeSetupTip {
-            sentences.append("더 자세한 Gemini AI 장면 설명을 쓰려면 옆의 열쇠 버튼에서 무료 API 키를 연결해 주세요.")
+            sentences.append("더 자세한 Gemini AI 장면 설명을 쓰려면 우측 상단 설정 버튼에서 무료 API 키를 연결해 주세요.")
         }
 
         return sentences.joined(separator: " ")

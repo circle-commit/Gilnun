@@ -19,6 +19,7 @@ if str(REPO_ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import calibrate_yolo26_thresholds as cal  # noqa: E402
+import harvest_v3_night_indoor_delta as hv3  # noqa: E402
 import harvest_weak_delta as hwd  # noqa: E402
 import prepare_colab_finetune as pcf  # noqa: E402
 
@@ -150,6 +151,42 @@ class TestYolo26V2BoostPipeline(unittest.TestCase):
         learned = cal.fit_calibrated_thresholds(calib_records, ["traffic_cone"], base_t)
         self.assertGreaterEqual(learned["traffic_cone"], 0.20)
         self.assertLessEqual(learned["traffic_cone"], 0.22)
+
+    def test_v3_blocks_foliage_pseudo_labels_and_prevents_leakage(self) -> None:
+        teacher_31 = set(pcf.ALL_CLASSES)
+        # Non-exhaustive OID / TACO images must block foliage/clutter classes (`potted_plant`, `dog`, `table`, `chair`)
+        oid_v3_blocked = pcf.blocked_pseudo_classes_for_stem(
+            "EXT3_OID_roombin01_PRT", teacher_31, present_gt_names={"trash_bin"}
+        )
+        assert oid_v3_blocked is not None
+        self.assertIn("potted_plant", oid_v3_blocked)
+        self.assertIn("dog", oid_v3_blocked)
+        self.assertIn("trash_bin", oid_v3_blocked)
+
+        taco_blocked = pcf.blocked_pseudo_classes_for_stem("EXT_TACO_street02", teacher_31)
+        assert taco_blocked is not None
+        self.assertIn("potted_plant", taco_blocked)
+        self.assertIn("trash", taco_blocked)
+
+        # EXT3_BDD_ and EXT3_COCO_ enforce exhaustive human-label protection
+        bdd_v3_blocked = pcf.blocked_pseudo_classes_for_stem("EXT3_BDD_night99_PRT", teacher_31)
+        assert bdd_v3_blocked is not None
+        self.assertIn("traffic_light", bdd_v3_blocked)
+        self.assertIn("truck", bdd_v3_blocked)
+        self.assertIn("stop", bdd_v3_blocked)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "ds"
+            for sp in ("train", "val", "ext_test", "indoor_test"):
+                (root / "images" / sp).mkdir(parents=True)
+            (root / "images" / "ext_test" / "EXT_BDD_nighttest01.jpg").write_bytes(b"x")
+            (root / "images" / "train" / "EXTW_COCO_000000999888_PRT.jpg").write_bytes(b"x")
+            (root / "images" / "val" / "EXT_OID_oidval11.jpg").write_bytes(b"x")
+
+            seen = hv3.collect_existing_v3_source_ids(root)
+            self.assertIn("nighttest01", seen["bdd"])
+            self.assertIn("000000999888", seen["coco"])
+            self.assertIn("oidval11", seen["oid"])
 
 
 if __name__ == "__main__":

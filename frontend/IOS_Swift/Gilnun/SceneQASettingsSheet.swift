@@ -1,9 +1,10 @@
 import SwiftUI
 import UIKit
 
-/// High-contrast, large-typography settings sheet for configuring Gemini AI scene description:
-/// - Default Free Server mode (zero API key needed when connected to a Gilnun `/ask-scene` server)
-/// - Personal Gemini API Key (`BYOK`) stored in the encrypted iOS Keychain for unlimited personal use
+/// Pure Monochrome settings sheet for configuring Gemini AI scene description:
+/// - Instant offline on-device scene + sign OCR summary works out of the box
+/// - Personal Gemini API Key (`BYOK`) stored in the encrypted iOS Keychain for rich multimodal QA
+/// - Optional Gilnun `/ask-scene` proxy server URL
 struct SceneQASettingsSheet: View {
     let onSaved: () -> Void
 
@@ -15,36 +16,33 @@ struct SceneQASettingsSheet: View {
     @State private var backendURLDraft: String = SceneQAConfigStore.loadBackendURL()?.absoluteString ?? ""
     @State private var feedbackMessage: String?
 
-    private static let acidLime = Color(red: 0.85, green: 1.00, blue: 0.22)
-    private static let pureBlack = Color(red: 0.03, green: 0.03, blue: 0.03)
-    private static let cardFill = Color(red: 0.11, green: 0.11, blue: 0.12)
+    private static let obsidian = Color(red: 0.035, green: 0.035, blue: 0.043)
+    private static let cardFill = Color(red: 0.082, green: 0.082, blue: 0.098)
+    private static let hairline = Color.white.opacity(0.11)
     private static let aiStudioURL = URL(string: "https://aistudio.google.com/apikey")!
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 16) {
                     statusCard
-
                     personalKeyCard
-
                     freeServerCard
-
                     usageTipCard
                 }
                 .padding(20)
             }
-            .background(Self.pureBlack.ignoresSafeArea())
-            .navigationTitle("AI 장면 설명 설정")
+            .background(Self.obsidian.ignoresSafeArea())
+            .navigationTitle("장면 설명 설정")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("닫기") {
+                    Button("완료") {
                         onSaved()
                         dismiss()
                     }
-                    .font(.headline.weight(.black))
-                    .foregroundStyle(Self.acidLime)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
                 }
             }
         }
@@ -54,53 +52,53 @@ struct SceneQASettingsSheet: View {
     private var statusCard: some View {
         let mode = SceneQAClient.currentMode()
         return VStack(alignment: .leading, spacing: 8) {
-            Text("현재 연결 상태")
-                .font(.caption.weight(.black))
-                .foregroundStyle(Color.white.opacity(0.68))
+            Text("연결 상태")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Color.white.opacity(0.50))
 
             Text(mode.badgeText)
-                .font(.title2.weight(.black))
-                .foregroundStyle(mode == .needsSetup ? .orange : Self.acidLime)
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(.white)
 
             if let maskedSavedKey {
-                Text("저장된 키 (Keychain 암호화): \(maskedSavedKey)")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.white)
+                Text("저장된 개인 키 (Keychain 암호화): \(maskedSavedKey)")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.75))
             } else if case .freeProxyServer(let url) = mode {
-                Text("무료 장면 설명 서버: \(url.host ?? url.absoluteString)")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.white)
+                Text("연결된 서버: \(url.host ?? url.absoluteString)")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.75))
             } else {
-                Text("평상시 보행 장애물·신호등·점자블록 안내는 설정 없이도 100% 무료 오프라인으로 작동해요. 화면을 길게 눌러 자세한 AI 장면 설명을 들으려면 아래 중 하나만 연결해 주세요.")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.white.opacity(0.86))
+                Text("키를 연결하지 않아도 기기 내 비전·문자 인식으로 즉시 앞 장면을 요약해 줍니다. 더 자세한 대화형 장면 해설을 원할 때만 개인 Gemini 무료 키를 연결하세요.")
+                    .font(.system(size: 14, weight: .regular))
+                    .lineSpacing(3)
+                    .foregroundStyle(Color.white.opacity(0.68))
             }
 
             if let feedbackMessage {
                 Text(feedbackMessage)
-                    .font(.subheadline.weight(.black))
-                    .foregroundStyle(Self.pureBlack)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Self.obsidian)
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 9)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Self.acidLime)
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .padding(.top, 4)
             }
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Self.cardFill)
+        .monoCard()
     }
 
     private var personalKeyCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("1. 개인 Gemini API 키 연결 (횟수 무제한 · 추천)")
-                .font(.headline.weight(.black))
+            Text("개인 Gemini API 키")
+                .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(.white)
 
-            Text("본인 구글 계정으로 Google AI Studio 무료 키를 발급받아 붙여넣으면 서버 없이도 무제한 사용할 수 있어요. 키는 기기 보안 영역(Keychain)에만 암호화 저장돼요.")
-                .font(.subheadline)
-                .foregroundStyle(Color.white.opacity(0.80))
+            Text("Google AI Studio에서 무료로 발급받은 키를 기기 보안 영역(Keychain)에만 암호화해 저장합니다.")
+                .font(.system(size: 14, weight: .regular))
+                .lineSpacing(2)
+                .foregroundStyle(Color.white.opacity(0.65))
 
             Button {
                 if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -108,19 +106,19 @@ struct SceneQASettingsSheet: View {
                     apiKeyDraft = clip
                     savePersonalKey(clip)
                 } else {
-                    feedbackMessage = "클립보드에 복사된 텍스트가 없어요. 키를 복사한 뒤 다시 눌러 주세요."
+                    feedbackMessage = "클립보드에 복사된 텍스트가 없습니다. 키를 복사한 뒤 다시 눌러 주세요."
                 }
             } label: {
                 HStack {
-                    Image(systemName: "doc.on.clipboard.fill")
-                    Text("클립보드에서 API 키 바로 연결")
+                    Image(systemName: "doc.on.clipboard")
+                    Text("클립보드에서 키 바로 붙여넣기")
                     Spacer()
                 }
-                .font(.headline.weight(.black))
-                .foregroundStyle(Self.pureBlack)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Self.obsidian)
                 .padding(.horizontal, 16)
-                .frame(maxWidth: .infinity, minHeight: 54)
-                .background(Self.acidLime)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.plain)
             .accessibilityHint("복사해 둔 Gemini API 키를 한 번의 탭으로 저장합니다.")
@@ -128,19 +126,27 @@ struct SceneQASettingsSheet: View {
             SecureField("직접 입력 (예: AIzaSy...)", text: $apiKeyDraft)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                .padding(14)
-                .background(Color.white.opacity(0.08))
+                .font(.system(size: 14))
+                .padding(13)
+                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Self.hairline, lineWidth: 1)
+                )
                 .foregroundStyle(.white)
 
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Button {
                     savePersonalKey(apiKeyDraft)
                 } label: {
-                    Text("입력한 키 저장")
-                        .font(.subheadline.weight(.black))
+                    Text("키 저장")
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                        .background(Color.white.opacity(0.16))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
+                        )
                 }
                 .buttonStyle(.plain)
 
@@ -149,14 +155,17 @@ struct SceneQASettingsSheet: View {
                         SceneQAConfigStore.deleteUserAPIKey()
                         maskedSavedKey = nil
                         apiKeyDraft = ""
-                        feedbackMessage = "저장된 개인 API 키를 삭제했어요."
+                        feedbackMessage = "저장된 개인 API 키를 삭제했습니다."
                         onSaved()
                     } label: {
-                        Text("저장된 키 삭제")
-                            .font(.subheadline.weight(.black))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity, minHeight: 48)
-                            .background(Color.red.opacity(0.75))
+                        Text("키 삭제")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(Color.white.opacity(0.75))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(Self.hairline, lineWidth: 1)
+                            )
                     }
                     .buttonStyle(.plain)
                 }
@@ -166,71 +175,75 @@ struct SceneQASettingsSheet: View {
                 openURL(Self.aiStudioURL)
             } label: {
                 HStack {
-                    Text("Google AI Studio 무료 키 발급 페이지 열기")
-                        .font(.subheadline.weight(.bold))
+                    Text("Google AI Studio 키 발급 페이지 열기")
+                        .font(.system(size: 14, weight: .medium))
                     Spacer()
                     Image(systemName: "arrow.up.right")
+                        .font(.system(size: 12, weight: .semibold))
                 }
-                .foregroundStyle(Self.acidLime)
-                .padding(.top, 4)
+                .foregroundStyle(Color.white.opacity(0.82))
+                .padding(.top, 2)
             }
             .buttonStyle(.plain)
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Self.cardFill)
+        .monoCard()
     }
 
     private var freeServerCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("2. 기본 무료 서버 주소 (키 없이 하루 15회 무료)")
-                .font(.headline.weight(.black))
+            Text("전용 서버 연결 (선택)")
+                .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(.white)
 
-            Text("운영 중인 길눈 백엔드 서버 주소(예: https://api.example.com)가 있으면 API 키 없이 바로 사용할 수 있어요.")
-                .font(.subheadline)
-                .foregroundStyle(Color.white.opacity(0.80))
+            Text("운영 중인 길눈 백엔드 주소가 있을 때만 입력합니다.")
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(Color.white.opacity(0.65))
 
             TextField("https://...", text: $backendURLDraft)
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                .padding(14)
-                .background(Color.white.opacity(0.08))
+                .font(.system(size: 14))
+                .padding(13)
+                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Self.hairline, lineWidth: 1)
+                )
                 .foregroundStyle(.white)
 
             Button {
                 SceneQAConfigStore.saveBackendURL(backendURLDraft)
                 feedbackMessage = backendURLDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? "서버 주소를 비웠어요."
-                    : "기본 무료 서버 주소를 저장했어요."
+                    ? "서버 주소를 비웠습니다."
+                    : "서버 주소를 저장했습니다."
                 onSaved()
             } label: {
                 Text("서버 주소 저장")
-                    .font(.subheadline.weight(.black))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, minHeight: 48)
-                    .background(Color.white.opacity(0.16))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
+                    )
             }
             .buttonStyle(.plain)
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Self.cardFill)
+        .monoCard()
     }
 
     private var usageTipCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("사용 방법")
-                .font(.headline.weight(.black))
-                .foregroundStyle(Self.acidLime)
-            Text("• 보행 중이나 문자 읽기 중 화면 어디든 0.6초 길게 누르면 현재 앞 장면을 설명해 줘요.\n• Siri에게 \"길눈으로 앞 장면 설명해줘\"라고 말해도 바로 작동해요.")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color.white.opacity(0.88))
+            Text("제스처 안내")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white)
+            Text("• 우측 하단 ‘질문’ 버튼을 누르거나 화면을 0.6초 길게 누르면 앞 장면을 음성으로 설명합니다.\n• 화면을 한 번 탭하면 현재 안내를 다시 읽고, 두 번 탭하면 보행·문자 모드가 전환됩니다.")
+                .font(.system(size: 13, weight: .regular))
+                .lineSpacing(3)
+                .foregroundStyle(Color.white.opacity(0.65))
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Self.cardFill)
+        .monoCard()
     }
 
     private func savePersonalKey(_ raw: String) {
@@ -242,10 +255,26 @@ struct SceneQASettingsSheet: View {
         if SceneQAConfigStore.saveUserAPIKey(trimmed) {
             maskedSavedKey = SceneQAConfigStore.maskedUserAPIKey()
             apiKeyDraft = ""
-            feedbackMessage = "개인 Gemini API 키가 안전하게 연결되었어요!"
+            feedbackMessage = "개인 Gemini API 키가 연결되었습니다."
             onSaved()
         } else {
-            feedbackMessage = "키 저장에 실패했어요. 다시 시도해 주세요."
+            feedbackMessage = "키 저장에 실패했습니다. 다시 시도해 주세요."
         }
+    }
+}
+
+private extension View {
+    func monoCard() -> some View {
+        self
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color(red: 0.082, green: 0.082, blue: 0.098))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.11), lineWidth: 1)
+            )
     }
 }

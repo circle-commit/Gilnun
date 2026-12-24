@@ -188,7 +188,7 @@ func runSceneQATests() {
             && offlineSummary.contains("오른쪽에 입간판")
             && offlineSummary.contains("점자블록")
             && offlineSummary.contains("24시 약국")
-            && offlineSummary.contains("열쇠 버튼"),
+            && offlineSummary.contains("설정 버튼"),
         "sceneQA offline summarizer: combines multi-object directions, signal, braille, OCR sign text, and setup tip: \(offlineSummary)"
     )
 
