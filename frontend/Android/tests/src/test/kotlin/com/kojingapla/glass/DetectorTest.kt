@@ -88,7 +88,7 @@ class DetectorTest {
         val names = ObjectDetector.classNames("{0: 'person', 2: 'bus', 1: 'car'}")
         assertTrue(names == listOf("person", "car", "bus"), "names are ordered by index: $names")
         assertTrue(ObjectDetector.minimumConfidence("trash_bin") == 0.22)
-        assertTrue(ObjectDetector.minimumConfidence("pole") == 0.45)
+        assertTrue(ObjectDetector.minimumConfidence("pole") == 0.48)
         assertTrue(ObjectDetector.minimumConfidence("movable_signage") == 0.55)
         assertTrue(ObjectDetector.minimumConfidence("unknown_future_class") == ObjectDetector.DEFAULT_CONFIDENCE_THRESHOLD)
     }

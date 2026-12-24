@@ -217,39 +217,39 @@ class ObjectDetector(modelBytes: ByteArray, threads: Int = 4) : AutoCloseable {
         private const val PAD_VALUE = 114f / 255f
 
         /**
-         * Per-class confidence thresholds calibrated on 4,938 held-out walking frames
-         * (keep in sync with `vision/thresholds.py` and iOS `ObjectDetector.swift`).
+         * Per-class confidence thresholds calibrated for YOLO26m v2 across 6,551 held-out
+         * multi-domain frames (keep in sync with `vision/thresholds.py` and iOS `ObjectDetector.swift`).
          */
         val CLASS_CONFIDENCE_THRESHOLDS: Map<String, Double> = mapOf(
-            "person" to 0.42,
-            "car" to 0.35,
+            "person" to 0.40,
+            "car" to 0.32,
             "truck" to 0.25,
-            "bus" to 0.25,
-            "bicycle" to 0.28,
-            "motorcycle" to 0.25,
-            "scooter" to 0.35,
-            "wheelchair" to 0.25,
+            "bus" to 0.30,
+            "bicycle" to 0.22,
+            "motorcycle" to 0.22,
+            "scooter" to 0.25,
+            "wheelchair" to 0.22,
             "stroller" to 0.25,
             "traffic_light" to 0.30,
-            "traffic_sign" to 0.30,
-            "pole" to 0.45,
-            "bollard" to 0.30,
-            "bench" to 0.25,
-            "tree_trunk" to 0.48,
+            "traffic_sign" to 0.35,
+            "pole" to 0.48,
+            "bollard" to 0.25,
+            "bench" to 0.28,
+            "tree_trunk" to 0.45,
             "movable_signage" to 0.55,
-            "potted_plant" to 0.30,
+            "potted_plant" to 0.25,
             "parking_meter" to 0.30,
-            "stop" to 0.30,
-            "table" to 0.42,
-            "barricade" to 0.30,
+            "stop" to 0.38,
+            "table" to 0.48,
+            "barricade" to 0.22,
             "chair" to 0.42,
             "fire_hydrant" to 0.25,
             "kiosk" to 0.30,
-            "carrier" to 0.42,
-            "dog" to 0.25,
+            "carrier" to 0.45,
+            "dog" to 0.22,
             "traffic_light_controller" to 0.30,
             "power_controller" to 0.30,
-            "traffic_cone" to 0.32,
+            "traffic_cone" to 0.30,
             "trash" to 0.42,
             "trash_bin" to 0.22
         )

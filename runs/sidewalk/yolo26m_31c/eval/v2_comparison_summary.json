@@ -1,0 +1,94 @@
+{
+  "sidewalk28": {
+    "yolo26m_v1": {
+      "labels": 156,
+      "tp": 144,
+      "fp": 51,
+      "recall": 0.9230769230769231,
+      "precision": 0.7384615384615385
+    },
+    "yolo26m_v2_old_thresh": {
+      "labels": 156,
+      "tp": 142,
+      "fp": 61,
+      "recall": 0.9102564102564102,
+      "precision": 0.6995073891625616
+    },
+    "yolo26m_v2_calibrated": {
+      "labels": 156,
+      "tp": 139,
+      "fp": 62,
+      "recall": 0.8910256410256411,
+      "precision": 0.6915422885572139
+    }
+  },
+  "fp31": {
+    "yolo26m_v1": {
+      "labels": 5328,
+      "tp": 4762,
+      "fp": 1879,
+      "recall": 0.8937687687687688,
+      "precision": 0.7170606836319832
+    },
+    "yolo26m_v2_old_thresh": {
+      "labels": 5328,
+      "tp": 4725,
+      "fp": 1697,
+      "recall": 0.8868243243243243,
+      "precision": 0.7357521021488633
+    },
+    "yolo26m_v2_calibrated": {
+      "labels": 5328,
+      "tp": 4743,
+      "fp": 1720,
+      "recall": 0.8902027027027027,
+      "precision": 0.7338697199442983
+    }
+  },
+  "indoor": {
+    "yolo26m_v1": {
+      "labels": 191,
+      "tp": 101,
+      "fp": 208,
+      "recall": 0.5287958115183246,
+      "precision": 0.3268608414239482
+    },
+    "yolo26m_v2_old_thresh": {
+      "labels": 191,
+      "tp": 111,
+      "fp": 204,
+      "recall": 0.581151832460733,
+      "precision": 0.3523809523809524
+    },
+    "yolo26m_v2_calibrated": {
+      "labels": 191,
+      "tp": 122,
+      "fp": 212,
+      "recall": 0.6387434554973822,
+      "precision": 0.3652694610778443
+    }
+  },
+  "ext": {
+    "yolo26m_v1": {
+      "labels": 2015,
+      "tp": 1355,
+      "fp": 207,
+      "recall": 0.6724565756823822,
+      "precision": 0.8674775928297055
+    },
+    "yolo26m_v2_old_thresh": {
+      "labels": 2015,
+      "tp": 1387,
+      "fp": 269,
+      "recall": 0.6883374689826303,
+      "precision": 0.8375603864734299
+    },
+    "yolo26m_v2_calibrated": {
+      "labels": 2015,
+      "tp": 1431,
+      "fp": 308,
+      "recall": 0.7101736972704714,
+      "precision": 0.8228867165037378
+    }
+  }
+}

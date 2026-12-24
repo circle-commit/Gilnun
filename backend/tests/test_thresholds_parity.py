@@ -26,7 +26,7 @@ class PerClassThresholdsParityTest(unittest.TestCase):
         self.assertEqual(set(CLASS_CONFIDENCE_THRESHOLDS), set(vision_service.KOREAN_LABELS))
         self.assertAlmostEqual(NMS_CONFIDENCE_THRESHOLD, 0.22)
         self.assertAlmostEqual(minimum_confidence("trash_bin"), 0.22)
-        self.assertAlmostEqual(minimum_confidence("pole"), 0.45)
+        self.assertAlmostEqual(minimum_confidence("pole"), 0.48)
         self.assertAlmostEqual(minimum_confidence("movable_signage"), 0.55)
         self.assertAlmostEqual(minimum_confidence("unknown_class"), DEFAULT_CONFIDENCE_THRESHOLD)
 

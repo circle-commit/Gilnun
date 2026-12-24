@@ -65,6 +65,12 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Uniform confidence override (omit to use the app's calibrated per-class thresholds).",
     )
+    parser.add_argument(
+        "--thresholds-json",
+        type=Path,
+        default=None,
+        help="Optional JSON dict of per-class confidence thresholds overriding vision/thresholds.py.",
+    )
     parser.add_argument("--min-area", type=float, default=APP_MIN_AREA, help="Smallest box, as a fraction of the view.")
     parser.add_argument("--imgsz", type=int, default=APP_IMAGE_SIZE, help="Model input size (long side).")
     parser.add_argument("--match-iou", type=float, default=0.5, help="IoU needed for a detection to match a label.")
@@ -213,6 +219,15 @@ def main() -> None:
 
     model = YOLO(str(args.weights))
     device = args.device or default_device()
+    active_thresholds = (
+        {str(k): float(v) for k, v in json.loads(args.thresholds_json.read_text(encoding="utf-8")).items()}
+        if args.thresholds_json is not None
+        else dict(CLASS_CONFIDENCE_THRESHOLDS)
+    )
+    active_nms_floor = min(
+        DEFAULT_CONFIDENCE_THRESHOLD,
+        *(active_thresholds.values() if active_thresholds else [DEFAULT_CONFIDENCE_THRESHOLD]),
+    )
     # Match classes by name: the model's ids map onto the dataset's ids, and dataset
     # classes the model does not know are left out of the score.
     data_id = {name: class_id for class_id, name in names.items()}
@@ -241,7 +256,7 @@ def main() -> None:
         cut_off = [(unify(cls), box) for cls, box in cut_off]
         ignored = ignored_in_view(val_dir, image_path.stem, width, height, rect)
 
-        predict_conf = args.conf if args.conf is not None else NMS_CONFIDENCE_THRESHOLD
+        predict_conf = args.conf if args.conf is not None else active_nms_floor
         predict_max_det = APP_MAX_DETECTIONS if args.conf is not None else 100
         predict_kwargs = {
             "imgsz": args.imgsz,
@@ -257,7 +272,7 @@ def main() -> None:
         raw_hits = [
             (int(cls), float(score), tuple(float(v) for v in xyxy))
             for cls, score, xyxy in zip(result.boxes.cls, result.boxes.conf, result.boxes.xyxy.tolist())
-            if args.conf is not None or float(score) >= minimum_confidence(model.names[int(cls)])
+            if args.conf is not None or float(score) >= active_thresholds.get(model.names[int(cls)], DEFAULT_CONFIDENCE_THRESHOLD)
         ][:APP_MAX_DETECTIONS]
         detections = [
             (unify(model_to_data[cls_id]), score, xyxy)
@@ -287,7 +302,7 @@ def main() -> None:
         "split": args.split,
         "images": len(images),
         "conf": args.conf if args.conf is not None else "per_class",
-        "class_thresholds": None if args.conf is not None else CLASS_CONFIDENCE_THRESHOLDS,
+        "class_thresholds": None if args.conf is not None else active_thresholds,
         "min_area": args.min_area,
         "imgsz": args.imgsz,
         "nms_mode": "nms_free_one2one" if args.nms_free else "external_nms_one2many",

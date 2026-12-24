@@ -10,11 +10,12 @@ APP_DIR="$REPO_ROOT/frontend/IOS_Swift/Gilnun"
 CACHE_DIR="${TMPDIR:-/tmp}/gilnun-videosim-cache"
 mkdir -p "$CACHE_DIR"
 
-# Recompile Core ML packages only when modified
+# Recompile Core ML packages when missing, partially cleaned from TMPDIR, or modified
 for PKG in SidewalkDetector BrailleBlockModel; do
     SRC_PKG="$APP_DIR/$PKG.mlpackage"
     DST_MLMODELC="$CACHE_DIR/$PKG.mlmodelc"
-    if [ ! -d "$DST_MLMODELC" ] || [ "$SRC_PKG/Data/com.apple.CoreML/weights/weight.bin" -nt "$DST_MLMODELC" ]; then
+    if [ ! -f "$DST_MLMODELC/coremldata.bin" ] || [ ! -f "$DST_MLMODELC/model.mil" ] || [ "$SRC_PKG/Data/com.apple.CoreML/weights/weight.bin" -nt "$DST_MLMODELC/coremldata.bin" ]; then
+        rm -rf "$DST_MLMODELC"
         xcrun coremlcompiler compile "$SRC_PKG" "$CACHE_DIR" > /dev/null
     fi
 done

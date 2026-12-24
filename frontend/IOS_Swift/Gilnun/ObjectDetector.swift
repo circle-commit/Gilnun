@@ -18,39 +18,39 @@ nonisolated final class ObjectDetector {
     static let modelName = "SidewalkDetector"
     static let defaultConfidenceThreshold = 0.25
 
-    /// Per-class confidence thresholds calibrated on 4,938 held-out walking frames using
-    /// safety-weighted F_beta objectives (keep in sync with `vision/thresholds.py` and Android
-    /// `ObjectDetector.kt`).
+    /// Per-class confidence thresholds calibrated for YOLO26m v2 across 6,551 held-out multi-domain
+    /// frames using safety-weighted F_beta objectives (keep in sync with `vision/thresholds.py`
+    /// and Android `ObjectDetector.kt`).
     static let classConfidenceThresholds: [String: Double] = [
-        "person": 0.42,
-        "car": 0.35,
+        "person": 0.40,
+        "car": 0.32,
         "truck": 0.25,
-        "bus": 0.25,
-        "bicycle": 0.28,
-        "motorcycle": 0.25,
-        "scooter": 0.35,
-        "wheelchair": 0.25,
+        "bus": 0.30,
+        "bicycle": 0.22,
+        "motorcycle": 0.22,
+        "scooter": 0.25,
+        "wheelchair": 0.22,
         "stroller": 0.25,
         "traffic_light": 0.30,
-        "traffic_sign": 0.30,
-        "pole": 0.45,
-        "bollard": 0.30,
-        "bench": 0.25,
-        "tree_trunk": 0.48,
+        "traffic_sign": 0.35,
+        "pole": 0.48,
+        "bollard": 0.25,
+        "bench": 0.28,
+        "tree_trunk": 0.45,
         "movable_signage": 0.55,
-        "potted_plant": 0.30,
+        "potted_plant": 0.25,
         "parking_meter": 0.30,
-        "stop": 0.30,
-        "table": 0.42,
-        "barricade": 0.30,
+        "stop": 0.38,
+        "table": 0.48,
+        "barricade": 0.22,
         "chair": 0.42,
         "fire_hydrant": 0.25,
         "kiosk": 0.30,
-        "carrier": 0.42,
-        "dog": 0.25,
+        "carrier": 0.45,
+        "dog": 0.22,
         "traffic_light_controller": 0.30,
         "power_controller": 0.30,
-        "traffic_cone": 0.32,
+        "traffic_cone": 0.30,
         "trash": 0.42,
         "trash_bin": 0.22,
     ]

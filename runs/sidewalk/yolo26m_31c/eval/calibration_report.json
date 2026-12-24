@@ -1,0 +1,206 @@
+{
+  "weights": "/content/drive/MyDrive/gilnun_sidewalk/yolo26m_31c_v2/weights/best.pt",
+  "calibration_frames": 3294,
+  "untouched_verification_frames": 3257,
+  "changed_thresholds": {
+    "person": {
+      "old": 0.42,
+      "new": 0.2
+    },
+    "car": {
+      "old": 0.35,
+      "new": 0.28
+    },
+    "bus": {
+      "old": 0.25,
+      "new": 0.35
+    },
+    "bicycle": {
+      "old": 0.28,
+      "new": 0.2
+    },
+    "motorcycle": {
+      "old": 0.25,
+      "new": 0.18
+    },
+    "scooter": {
+      "old": 0.35,
+      "new": 0.2
+    },
+    "wheelchair": {
+      "old": 0.25,
+      "new": 0.18
+    },
+    "traffic_sign": {
+      "old": 0.3,
+      "new": 0.48
+    },
+    "pole": {
+      "old": 0.45,
+      "new": 0.55
+    },
+    "bollard": {
+      "old": 0.3,
+      "new": 0.2
+    },
+    "bench": {
+      "old": 0.25,
+      "new": 0.28
+    },
+    "tree_trunk": {
+      "old": 0.48,
+      "new": 0.28
+    },
+    "potted_plant": {
+      "old": 0.3,
+      "new": 0.25
+    },
+    "stop": {
+      "old": 0.3,
+      "new": 0.4
+    },
+    "table": {
+      "old": 0.42,
+      "new": 0.55
+    },
+    "barricade": {
+      "old": 0.3,
+      "new": 0.18
+    },
+    "carrier": {
+      "old": 0.42,
+      "new": 0.48
+    },
+    "dog": {
+      "old": 0.25,
+      "new": 0.18
+    },
+    "traffic_cone": {
+      "old": 0.32,
+      "new": 0.38
+    },
+    "trash": {
+      "old": 0.42,
+      "new": 0.48
+    },
+    "trash_bin": {
+      "old": 0.22,
+      "new": 0.24
+    }
+  },
+  "thresholds": {
+    "person": 0.2,
+    "car": 0.28,
+    "truck": 0.25,
+    "bus": 0.35,
+    "bicycle": 0.2,
+    "motorcycle": 0.18,
+    "scooter": 0.2,
+    "wheelchair": 0.18,
+    "stroller": 0.25,
+    "traffic_light": 0.3,
+    "traffic_sign": 0.48,
+    "pole": 0.55,
+    "bollard": 0.2,
+    "bench": 0.28,
+    "tree_trunk": 0.28,
+    "movable_signage": 0.55,
+    "potted_plant": 0.25,
+    "parking_meter": 0.3,
+    "stop": 0.4,
+    "table": 0.55,
+    "barricade": 0.18,
+    "chair": 0.42,
+    "fire_hydrant": 0.25,
+    "kiosk": 0.3,
+    "carrier": 0.48,
+    "dog": 0.18,
+    "traffic_light_controller": 0.3,
+    "power_controller": 0.3,
+    "traffic_cone": 0.38,
+    "trash": 0.48,
+    "trash_bin": 0.24
+  },
+  "untouched_verification_overall": {
+    "old_thresholds": {
+      "labels": 3848,
+      "tp": 3184,
+      "fp": 1182,
+      "recall": 0.8274428274428275,
+      "precision": 0.7292716445258818
+    },
+    "calibrated_thresholds": {
+      "labels": 3848,
+      "tp": 3206,
+      "fp": 1210,
+      "recall": 0.8331600831600832,
+      "precision": 0.7259963768115942
+    }
+  },
+  "untouched_verification_by_suite": {
+    "sidewalk28": {
+      "old_thresholds": {
+        "labels": 78,
+        "tp": 70,
+        "fp": 31,
+        "recall": 0.8974358974358975,
+        "precision": 0.693069306930693
+      },
+      "calibrated_thresholds": {
+        "labels": 78,
+        "tp": 69,
+        "fp": 32,
+        "recall": 0.8846153846153846,
+        "precision": 0.6831683168316832
+      }
+    },
+    "fp31": {
+      "old_thresholds": {
+        "labels": 2583,
+        "tp": 2308,
+        "fp": 847,
+        "recall": 0.8935346496322106,
+        "precision": 0.7315372424722663
+      },
+      "calibrated_thresholds": {
+        "labels": 2583,
+        "tp": 2298,
+        "fp": 857,
+        "recall": 0.8896631823461092,
+        "precision": 0.7283676703645008
+      }
+    },
+    "indoor": {
+      "old_thresholds": {
+        "labels": 134,
+        "tp": 76,
+        "fp": 153,
+        "recall": 0.5671641791044776,
+        "precision": 0.3318777292576419
+      },
+      "calibrated_thresholds": {
+        "labels": 134,
+        "tp": 87,
+        "fp": 156,
+        "recall": 0.6492537313432836,
+        "precision": 0.35802469135802467
+      }
+    },
+    "ext": {
+      "old_thresholds": {
+        "labels": 1053,
+        "tp": 730,
+        "fp": 151,
+        "recall": 0.6932573599240266,
+        "precision": 0.8286038592508513
+      },
+      "calibrated_thresholds": {
+        "labels": 1053,
+        "tp": 752,
+        "fp": 165,
+        "recall": 0.7141500474833808,
+        "precision": 0.8200654307524536
+      }
+    }
+  }
+}

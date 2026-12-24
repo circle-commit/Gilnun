@@ -1,5 +1,5 @@
 {
-  "weights": "/content/drive/MyDrive/gilnun_sidewalk/yolo11m_31c_v4/weights/best.pt",
+  "weights": "/content/drive/MyDrive/gilnun_sidewalk/yolo26m_31c_v2/weights/best.pt",
   "split": "indoor_test",
   "images": 519,
   "conf": "per_class",
@@ -38,11 +38,12 @@
   },
   "min_area": 0.01,
   "imgsz": 960,
+  "nms_mode": "external_nms_one2many",
   "classes": {
     "person": {
       "labels": 0,
       "tp": 0,
-      "fp": 7,
+      "fp": 2,
       "recall": null,
       "precision": 0.0
     },
@@ -63,9 +64,9 @@
     "bus": {
       "labels": 0,
       "tp": 0,
-      "fp": 0,
+      "fp": 1,
       "recall": null,
-      "precision": null
+      "precision": 0.0
     },
     "bicycle": {
       "labels": 0,
@@ -91,16 +92,16 @@
     "traffic_light": {
       "labels": 0,
       "tp": 0,
-      "fp": 2,
+      "fp": 0,
       "recall": null,
-      "precision": 0.0
+      "precision": null
     },
     "traffic_sign": {
       "labels": 0,
       "tp": 0,
-      "fp": 1,
+      "fp": 0,
       "recall": null,
-      "precision": 0.0
+      "precision": null
     },
     "pole": {
       "labels": 0,
@@ -119,9 +120,9 @@
     "bench": {
       "labels": 0,
       "tp": 0,
-      "fp": 0,
+      "fp": 4,
       "recall": null,
-      "precision": null
+      "precision": 0.0
     },
     "tree_trunk": {
       "labels": 0,
@@ -139,10 +140,10 @@
     },
     "potted_plant": {
       "labels": 100,
-      "tp": 85,
-      "fp": 100,
-      "recall": 0.85,
-      "precision": 0.4594594594594595
+      "tp": 48,
+      "fp": 137,
+      "recall": 0.48,
+      "precision": 0.2594594594594595
     },
     "stop": {
       "labels": 0,
@@ -154,7 +155,7 @@
     "table": {
       "labels": 0,
       "tp": 0,
-      "fp": 23,
+      "fp": 19,
       "recall": null,
       "precision": 0.0
     },
@@ -167,22 +168,22 @@
     },
     "chair": {
       "labels": 66,
-      "tp": 43,
-      "fp": 37,
-      "recall": 0.6515151515151515,
-      "precision": 0.5375
+      "tp": 63,
+      "fp": 27,
+      "recall": 0.9545454545454546,
+      "precision": 0.7
     },
     "carrier": {
       "labels": 0,
       "tp": 0,
-      "fp": 2,
+      "fp": 3,
       "recall": null,
       "precision": 0.0
     },
     "dog": {
       "labels": 0,
       "tp": 0,
-      "fp": 9,
+      "fp": 8,
       "recall": null,
       "precision": 0.0
     },
@@ -196,23 +197,23 @@
     "trash": {
       "labels": 0,
       "tp": 0,
-      "fp": 4,
+      "fp": 3,
       "recall": null,
       "precision": 0.0
     },
     "trash_bin": {
       "labels": 25,
-      "tp": 3,
-      "fp": 28,
-      "recall": 0.12,
-      "precision": 0.0967741935483871
+      "tp": 0,
+      "fp": 0,
+      "recall": 0.0,
+      "precision": null
     }
   },
   "overall": {
     "labels": 191,
-    "tp": 131,
-    "fp": 213,
-    "recall": 0.6858638743455497,
-    "precision": 0.3808139534883721
+    "tp": 111,
+    "fp": 204,
+    "recall": 0.581151832460733,
+    "precision": 0.3523809523809524
   }
 }

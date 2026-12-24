@@ -31,7 +31,7 @@ func runDetectorTests(modelURL: URL, goldenURL: URL, repoRoot: URL) {
     }
 
     expect(ObjectDetector.minimumConfidence(for: "trash_bin") == 0.22, "trash_bin uses calibrated 0.22 floor")
-    expect(ObjectDetector.minimumConfidence(for: "pole") == 0.45, "pole uses calibrated 0.45 floor")
+    expect(ObjectDetector.minimumConfidence(for: "pole") == 0.48, "pole uses calibrated 0.48 floor")
     expect(ObjectDetector.minimumConfidence(for: "movable_signage") == 0.55, "movable_signage uses calibrated 0.55 floor")
     expect(ObjectDetector.minimumConfidence(for: "unknown_future_class") == ObjectDetector.defaultConfidenceThreshold, "unknown labels fall back to default 0.25")
 

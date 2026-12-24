@@ -153,7 +153,7 @@ KOREAN_ONLY_PSEUDO_BLOCK: set[str] = {
     "movable_signage",           # Korean standing store signboard (입간판)
 }
 
-# Exhaustively human-annotated classes per external dataset prefix (`EXT_*`).
+# Exhaustively human-annotated classes per external dataset prefix (`EXT_*` and `EXTW_*` weak-class delta).
 EXT_EXHAUSTIVE_BY_PREFIX: dict[str, set[str]] = {
     "EXT_BDD_": {
         "person", "car", "truck", "bus", "bicycle", "motorcycle", "traffic_light", "traffic_sign",
@@ -164,13 +164,37 @@ EXT_EXHAUSTIVE_BY_PREFIX: dict[str, set[str]] = {
     "EXT_AVN_": {
         "traffic_cone", "barricade",
     },
+    "EXTW_AVN_": {
+        "traffic_cone", "barricade",
+    },
     "EXT_TACO_": {
+        "trash",
+    },
+    "EXTW_TACO_": {
         "trash",
     },
     "EXT_COCO_": {
         "person", "car", "truck", "bus", "bicycle", "motorcycle", "traffic_light", "traffic_sign",
         "bench", "potted_plant", "parking_meter", "table", "chair", "fire_hydrant", "carrier", "dog",
     },
+    "EXTW_COCO_": {
+        "person", "car", "truck", "bus", "bicycle", "motorcycle", "traffic_light", "traffic_sign",
+        "bench", "potted_plant", "parking_meter", "table", "chair", "fire_hydrant", "carrier", "dog",
+    },
+}
+
+WEAK_HARD_MINE_CLASSES: set[str] = {
+    "traffic_cone",
+    "potted_plant",
+    "trash",
+    "barricade",
+    "scooter",
+    "trash_bin",
+    "bollard",
+    "wheelchair",
+    "stroller",
+    "bench",
+    "chair",
 }
 
 EXT_TEST_SCORED_BY_PREFIX: dict[str, list[str]] = {
@@ -313,6 +337,25 @@ def parse_args() -> argparse.Namespace:
         type=float,
         default=1.5,
         help="Repeat factor for empty-label indoor/hard-negative frames (IN_*, NEG_*) in train_balanced.txt.",
+    )
+    parser.add_argument(
+        "--indoor-pos-repeat",
+        type=float,
+        default=1.0,
+        help="Minimum repeat factor for positive indoor training frames (IN_*) so indoor plants/furniture stay sharp.",
+    )
+    parser.add_argument(
+        "--boost-class",
+        action="append",
+        default=[],
+        metavar="CLASS=FACTOR",
+        help="Minimum repeat-factor floor for targeted weak classes (repeatable, e.g. --boost-class traffic_cone=2.8).",
+    )
+    parser.add_argument(
+        "--hard-mine-weights",
+        type=Path,
+        default=None,
+        help="Optional trained checkpoint to mine hard FN/FP frames strictly inside `images/train` for replay boost.",
     )
     parser.add_argument("--pseudo-imgsz", type=int, default=960, help="Inference image size for teacher pseudo-labeling.")
     parser.add_argument("--pseudo-batch", type=int, default=64, help="Batch size for teacher pseudo-labeling.")
@@ -719,7 +762,7 @@ def blocked_pseudo_classes_for_stem(
         if not (set(NEW_CLASSES) & teacher_class_set):
             return None
         return set(BASE_CLASSES)
-    if stem.startswith("EXT_"):
+    if stem.startswith(("EXT_", "EXTW_")):
         for prefix, exhaustive_set in EXT_EXHAUSTIVE_BY_PREFIX.items():
             if stem.startswith(prefix):
                 return exhaustive_set | KOREAN_ONLY_PSEUDO_BLOCK
@@ -785,7 +828,7 @@ def pseudo_label_frames(args: argparse.Namespace, active_ids: dict[str, int]) ->
             ig_boxes = _read_yolo_boxes(ign_path)
             stem = img_path.stem
             is_fp = stem.startswith("FP_")
-            is_ext = stem.startswith("EXT_")
+            is_ext = stem.startswith(("EXT_", "EXTW_"))
             is_bbox = stem.startswith("Bbox_")
             present_gt_names = {id_to_active_name[c] for c, *_ in gt_boxes if c in id_to_active_name}
             blocked_classes = blocked_pseudo_classes_for_stem(stem, teacher_class_set, present_gt_names) or set()
@@ -853,9 +896,120 @@ def pseudo_label_frames(args: argparse.Namespace, active_ids: dict[str, int]) ->
     print(f"Pseudo-labeling done: added {sum(added_counts.values())} missing boxes, refined {upgraded_vehicles} truck/bus labels.")
 
 
+def parse_boost_classes(entries: list[str], class_ids: dict[str, int]) -> dict[int, float]:
+    """Parse repeatable `CLASS=FACTOR` strings into `{class_id: min_repeat_factor}`."""
+
+    boosts: dict[int, float] = {}
+    for raw in entries:
+        if "=" not in raw:
+            raise ValueError(f"Invalid --boost-class {raw!r}; expected CLASS=FACTOR.")
+        cname, val_str = raw.split("=", 1)
+        cname = cname.strip()
+        if cname not in class_ids:
+            raise ValueError(f"Unknown class {cname!r} in --boost-class {raw!r}.")
+        factor = float(val_str.strip())
+        if factor < 1.0:
+            raise ValueError(f"--boost-class factor must be >= 1.0, got {factor} for {cname!r}.")
+        boosts[class_ids[cname]] = max(boosts.get(class_ids[cname], 1.0), factor)
+    return boosts
+
+
+def mine_hard_training_frames(args: argparse.Namespace, active_ids: dict[str, int]) -> tuple[set[str], set[str]]:
+    """Mine hard false-negative and hard false-positive stems strictly inside `images/train` (zero test leakage)."""
+
+    weights_path = getattr(args, "hard_mine_weights", None)
+    if not weights_path:
+        return set(), set()
+    if not Path(weights_path).exists():
+        print(f"[!] Hard-mining checkpoint not found at {weights_path}; skipping hard-example mining.")
+        return set(), set()
+
+    cache_tag = Path(weights_path).parent.parent.name or Path(weights_path).stem
+    cache_file = args.output / f".hard_mined_{cache_tag}.json"
+    if cache_file.exists():
+        cached = json.loads(cache_file.read_text(encoding="utf-8"))
+        fn_set = set(cached.get("hard_fn", []))
+        fp_set = set(cached.get("hard_fp", []))
+        print(f"Loaded cached train hard-mining results ({cache_file.name}): hard_fn={len(fn_set)}, hard_fp={len(fp_set)}")
+        return fn_set, fp_set
+
+    from ultralytics import YOLO
+    from vision.device import default_device
+
+    train_dir = args.output / "images" / "train"
+    if not train_dir.exists():
+        return set(), set()
+
+    weak_ids = {active_ids[c] for c in WEAK_HARD_MINE_CLASSES if c in active_ids}
+    candidates: list[tuple[Path, list[tuple[int, float, float, float, float]], bool]] = []
+    for img_path in sorted(train_dir.glob("*.jpg")):
+        lbl_path = args.output / "labels" / "train" / f"{img_path.stem}.txt"
+        gt_boxes = _read_yolo_boxes(lbl_path)
+        if not gt_boxes and img_path.stem.startswith(("IN_", "NEG_")):
+            candidates.append((img_path, [], True))
+        elif any(c in weak_ids and _box_area((x1, y1, x2, y2)) >= 0.003 for c, x1, y1, x2, y2 in gt_boxes):
+            candidates.append((img_path, gt_boxes, False))
+
+    if not candidates:
+        return set(), set()
+
+    print(f"\n=== Mining hard FN/FP training frames across {len(candidates)} train images using {weights_path} ===")
+    model = YOLO(str(weights_path))
+    device = default_device()
+    hard_fn: set[str] = set()
+    hard_fp: set[str] = set()
+    batch_sz = max(8, int(getattr(args, "pseudo_batch", 48)))
+
+    for start in range(0, len(candidates), batch_sz):
+        batch = candidates[start : start + batch_sz]
+        results = model.predict(
+            [str(item[0]) for item in batch],
+            imgsz=getattr(args, "pseudo_imgsz", 960),
+            conf=0.28,
+            iou=0.50,
+            device=device,
+            verbose=False,
+        )
+        for (img_path, gt_boxes, is_empty_neg), res in zip(batch, results):
+            preds: list[tuple[int, float, tuple[float, float, float, float]]] = []
+            if res.boxes is not None and len(res.boxes):
+                for cls_t, conf_t, xyxyn_t in zip(res.boxes.cls, res.boxes.conf, res.boxes.xyxyn.tolist()):
+                    cname = model.names.get(int(cls_t))
+                    if cname in active_ids:
+                        preds.append((active_ids[cname], float(conf_t), tuple(float(v) for v in xyxyn_t)))
+
+            if is_empty_neg:
+                if any(conf >= 0.30 for _cid, conf, _b in preds):
+                    hard_fp.add(img_path.stem)
+                continue
+
+            for gt_cid, gx1, gy1, gx2, gy2 in gt_boxes:
+                if gt_cid not in weak_ids or _box_area((gx1, gy1, gx2, gy2)) < 0.003:
+                    continue
+                gt_box = (gx1, gy1, gx2, gy2)
+                matched = any(pcid == gt_cid and _iou(pbox, gt_box) >= 0.50 for pcid, _pconf, pbox in preds)
+                if not matched:
+                    hard_fn.add(img_path.stem)
+                    break
+
+        done = min(start + batch_sz, len(candidates))
+        if done % 2500 < batch_sz or done == len(candidates):
+            print(f"  Hard-mined {done}/{len(candidates)} train frames (fn={len(hard_fn)}, fp={len(hard_fp)})...")
+
+    cache_file.write_text(
+        json.dumps({"hard_fn": sorted(hard_fn), "hard_fp": sorted(hard_fp)}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(f"Saved train hard-mining cache -> {cache_file} (hard_fn={len(hard_fn)}, hard_fp={len(hard_fp)})")
+    return hard_fn, hard_fp
+
+
 def write_lists_and_configs(args: argparse.Namespace, active_classes: list[str], norm_map: dict[str, str]) -> None:
     names = dict(enumerate(active_classes))
     class_ids = {name: idx for idx, name in names.items()}
+    boost_floors = parse_boost_classes(getattr(args, "boost_class", []) or [], class_ids)
+    indoor_pos_repeat = max(1.0, float(getattr(args, "indoor_pos_repeat", 1.0)))
+    hard_fn_stems, hard_fp_stems = mine_hard_training_frames(args, class_ids)
 
     train_dir = args.output / "images" / "train"
     val_dir = args.output / "images" / "val"
@@ -878,7 +1032,10 @@ def write_lists_and_configs(args: argparse.Namespace, active_classes: list[str],
 
     total = len(train_imgs)
     class_factor = {
-        c: min(args.max_repeat, max(1.0, math.sqrt(args.repeat_threshold / (count / total))))
+        c: min(
+            args.max_repeat,
+            max(1.0, boost_floors.get(c, 1.0), math.sqrt(args.repeat_threshold / (count / total))),
+        )
         for c, count in images_per_class.items()
         if count > 0
     }
@@ -887,10 +1044,17 @@ def write_lists_and_configs(args: argparse.Namespace, active_classes: list[str],
     balanced_lines: list[str] = []
     balanced_counts: Counter = Counter()
     for img_path, present in classes_by_img.items():
+        stem = img_path.stem
         if present:
             factor = max((class_factor.get(c, 1.0) for c in present), default=1.0)
-        elif img_path.stem.startswith(("IN_", "NEG_")):
+            if stem.startswith("IN_"):
+                factor = min(args.max_repeat, max(factor, indoor_pos_repeat))
+            if stem in hard_fn_stems:
+                factor = min(args.max_repeat, factor * 1.75)
+        elif stem.startswith(("IN_", "NEG_")):
             factor = max(1.0, args.neg_repeat)
+            if stem in hard_fp_stems:
+                factor = min(args.max_repeat, factor * 2.25)
         else:
             factor = 1.0
         repeats = int(factor) + (1 if rng.random() < factor - int(factor) else 0)
@@ -991,11 +1155,13 @@ def write_lists_and_configs(args: argparse.Namespace, active_classes: list[str],
 
     neg_train = sum(1 for p, s in classes_by_img.items() if not s)
     in_train = sum(1 for p in classes_by_img if p.stem.startswith(("IN_", "NEG_")))
-    ext_train = sum(1 for p in classes_by_img if p.stem.startswith("EXT_"))
+    ext_train = sum(1 for p in classes_by_img if p.stem.startswith(("EXT_", "EXTW_")))
+    extw_train = sum(1 for p in classes_by_img if p.stem.startswith("EXTW_"))
     print(f"\n=== Dataset Summary ({args.output}) ===")
     print(
-        f"Unique train: {len(train_imgs)} (external multi-domain: {ext_train}, empty-label background: {neg_train}, "
-        f"indoor/hard-neg: {in_train}) -> balanced epoch entries: {len(balanced_lines)}"
+        f"Unique train: {len(train_imgs)} (external multi-domain: {ext_train} [weak-delta: {extw_train}], "
+        f"empty-label background: {neg_train}, indoor/hard-neg: {in_train}, "
+        f"hard_fn={len(hard_fn_stems)}, hard_fp={len(hard_fp_stems)}) -> balanced epoch entries: {len(balanced_lines)}"
     )
     print(f"Unique val:   {len(val_imgs)} -> val_subset.txt: {len(val_sample)}")
     test_cnt = len(list((args.output / "images" / "test").glob("*.jpg"))) if (args.output / "images" / "test").exists() else 0
