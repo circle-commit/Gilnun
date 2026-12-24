@@ -17,8 +17,8 @@ func expect(_ condition: Bool, _ message: @autoclosure () -> String) {
 }
 
 let arguments = CommandLine.arguments
-guard arguments.count == 7 else {
-    print("usage: GilnunTests <guidance_fixtures.json> <model.mlmodelc> <detector_golden.json> <repo root> <braille.mlmodelc> <braille_golden.json>")
+guard arguments.count == 8 else {
+    print("usage: GilnunTests <guidance_fixtures.json> <model.mlmodelc> <detector_golden.json> <repo root> <braille.mlmodelc> <braille_golden.json> <depth.mlmodelc>")
     exit(2)
 }
 
@@ -51,6 +51,10 @@ runPedestrianSignalTests(
 runBrailleSegmenterTests(
     modelURL: URL(fileURLWithPath: arguments[5]),
     goldenURL: URL(fileURLWithPath: arguments[6]),
+    repoRoot: URL(fileURLWithPath: arguments[4])
+)
+runMonocularDepthAndNLGTests(
+    depthModelURL: URL(fileURLWithPath: arguments[7]),
     repoRoot: URL(fileURLWithPath: arguments[4])
 )
 

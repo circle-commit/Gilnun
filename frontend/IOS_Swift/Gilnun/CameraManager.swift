@@ -32,6 +32,9 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     @Published var pedestrianSignal: ActivePedestrianSignal?
     /// Downward step, curb drop, or descending staircase detected ahead by LiDAR.
     @Published var activeDropOff: GroundDropOff?
+    /// Dense monocular/fused depth safe bypass corridor & unclassified wall/door/dark obstacle.
+    @Published var activeBypassDirection: BypassDirection = .straight
+    @Published var activeUnclassifiedBarrier: UnclassifiedBarrier?
     /// True once live frames are actually being analyzed (false while the camera starts).
     @Published var isLiveAnalysisRunning = false
     /// The camera cannot be used at all: access was denied, or is restricted on this device.
@@ -136,9 +139,14 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     private var pendingDetail: (read: DetailRead, date: Date)?
 
     // Live mode runs entirely on the video queue; these are only touched there.
-    private let sceneAnalyzer = SceneAnalyzer()
+    private let sceneAnalyzer = SceneAnalyzer(useGenerativeNarration: true)
     private var objectDetector: ObjectDetector?
     private var objectDetectorFailed = false
+    private var monocularDepthEstimator: MonocularDepthEstimator?
+    private var monocularDepthFailed = false
+    private var latestMonocularField: MonocularDepthField?
+    private var monocularScaleEMA: Double = 1.10
+    private var liveFrameCounter: Int = 0
     private var brailleSegmenter: BrailleBlockSegmenter?
     private var brailleSegmenterFailed = false
     private let brailleTracker = BrailleBlockTracker()
@@ -220,6 +228,9 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             self.brailleTracker.reset()
             self.signalTracker.reset()
             self.hazardHapticPolicy.reset()
+            self.latestMonocularField = nil
+            self.monocularScaleEMA = 1.10
+            self.liveFrameCounter = 0
             self.lastSignalRect = nil
             self.lastSignalSeenAt = -.infinity
             self.lastLiveGuideTime = ProcessInfo.processInfo.systemUptime
@@ -238,6 +249,8 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             brailleMask = .empty
             pedestrianSignal = nil
             activeDropOff = nil
+            activeBypassDirection = .straight
+            activeUnclassifiedBarrier = nil
             hapticManager.stopRepeatingPulses()
         case .textDescription:
             latestDetectedText = nil
@@ -249,6 +262,8 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             brailleMask = .empty
             pedestrianSignal = nil
             activeDropOff = nil
+            activeBypassDirection = .straight
+            activeUnclassifiedBarrier = nil
             startOCRPulses(.searching)
         }
 
@@ -435,6 +450,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         // live frame does not block motion/yaw integration for seconds.
         videoQueue.async { [weak self] in
             _ = self?.loadObjectDetectorIfNeeded()
+            _ = self?.loadMonocularDepthIfNeeded()
             _ = self?.loadBrailleSegmenterIfNeeded()
         }
         isSessionConfigured = true
@@ -479,9 +495,11 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
 
     @objc private func debugWarmUpModels() {
         let detector = loadObjectDetectorIfNeeded()
+        let monoDepth = loadMonocularDepthIfNeeded()
         let segmenter = loadBrailleSegmenterIfNeeded()
         let dummy = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 540, height: 960))
         _ = try? detector?.detect(in: dummy)
+        _ = try? monoDepth?.estimate(in: dummy)
         _ = try? segmenter?.segment(in: dummy)
         NSLog("[GilnunSim] Core ML models warmed up and ready")
     }
@@ -792,15 +810,40 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             return
         }
 
-        let depth = depthData.flatMap { DepthMap(depthData: $0, horizontalFieldOfView: depthFieldOfView) }
+        let rawLiDAR = depthData.flatMap { DepthMap(depthData: $0, horizontalFieldOfView: depthFieldOfView) }
+        let hasHardwareLiDAR = (rawLiDAR != nil)
         let gravity = latestGravity
-        if let depth, !loggedFirstDepthFrame {
+        if let rawLiDAR, !loggedFirstDepthFrame {
             loggedFirstDepthFrame = true
             let center = BoundingBox(x1: frameSize.width * 0.4, y1: frameSize.height * 0.4, x2: frameSize.width * 0.6, y2: frameSize.height * 0.6)
-            let centerDistance = depth.distance(to: center, uprightFrameSize: frameSize).map { "\($0) m" } ?? "no reading"
+            let centerDistance = rawLiDAR.distance(to: center, uprightFrameSize: frameSize).map { "\($0) m" } ?? "no reading"
             let source = depthData?.cameraCalibrationData != nil ? "calibration" : "field of view"
-            print("LiDAR first depth frame: \(depth.width)x\(depth.height), screen center \(centerDistance), intrinsics from \(source): \(String(describing: depth.intrinsics)), gravity \(String(describing: gravity))")
+            print("LiDAR first depth frame: \(rawLiDAR.width)x\(rawLiDAR.height), screen center \(centerDistance), intrinsics from \(source): \(String(describing: rawLiDAR.intrinsics)), gravity \(String(describing: gravity))")
         }
+
+        // Run ANE Monocular Depth (`Depth Anything V2 Small`) at 2.5 Hz (every 2nd live frame),
+        // caching the dense disparity field across intermediate frames so ANE duty cycle stays <10%.
+        liveFrameCounter &+= 1
+        if latestMonocularField == nil || liveFrameCounter % 2 == 1 {
+            if let mono = loadMonocularDepthIfNeeded(),
+               let estimated = try? mono.estimate(in: frame) {
+                latestMonocularField = estimated
+            }
+        }
+
+        let effectiveDepth: DepthMap?
+        if let monoField = latestMonocularField {
+            let calibrated = monoField.calibratedDepthMap(
+                fusing: rawLiDAR,
+                gravity: gravity,
+                verticalFOVDegrees: videoFieldOfView ?? 62.0,
+                scaleEMA: &monocularScaleEMA
+            )
+            effectiveDepth = calibrated.depthMap
+        } else {
+            effectiveDepth = rawLiDAR
+        }
+
         // Focal length in upright pixels from the video field of view (across the frame's long side).
         let focalLength = videoFieldOfView.flatMap { fov -> Double? in
             fov > 0 ? Double(frameSize.height) / 2 / tan(fov * .pi / 360) : nil
@@ -809,8 +852,17 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         // At the moment the frame was taken: the phone keeps turning while it is analyzed.
         let yaw = cameraYaw.yaw(at: capturedAt)
         var result = sceneAnalyzer.analyze(
-            detections, frameSize: frameSize, now: now, depth: depth, gravity: gravity,
-            walkingSpeed: speed, focalLength: focalLength, cameraYaw: yaw
+            detections,
+            frameSize: frameSize,
+            now: now,
+            depth: effectiveDepth,
+            depthIsHardwareLiDAR: hasHardwareLiDAR,
+            monocularField: latestMonocularField,
+            monocularScale: monocularScaleEMA,
+            gravity: gravity,
+            walkingSpeed: speed,
+            focalLength: focalLength,
+            cameraYaw: yaw
         )
 
         // Pedestrian crosswalk signal (vertical red/green housing ahead): critical collision/stop
@@ -858,8 +910,8 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         if let traceRecorder {
             traceRecorder.frame(
                 now: now, capturedAt: capturedAt, frameSize: frameSize, detections: detections,
-                distances: detections.map { depth?.distance(to: $0.bbox, uprightFrameSize: frameSize) },
-                hasDepth: depth != nil, gravity: gravity, walkingSpeed: speed, focalLength: focalLength, cameraYaw: yaw,
+                distances: detections.map { effectiveDepth?.distance(to: $0.bbox, uprightFrameSize: frameSize) },
+                hasDepth: effectiveDepth != nil, gravity: gravity, walkingSpeed: speed, focalLength: focalLength, cameraYaw: yaw,
                 result: result, spoken: result.voiceGuide
             )
         }
@@ -875,6 +927,23 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             now: now,
             capturedAt: capturedAt
         )
+    }
+
+    private func loadMonocularDepthIfNeeded() -> MonocularDepthEstimator? {
+        if let monocularDepthEstimator {
+            return monocularDepthEstimator
+        }
+        guard !monocularDepthFailed else { return nil }
+
+        frameClock.setBusy(true, at: ProcessInfo.processInfo.systemUptime)
+        defer { frameClock.setBusy(false, at: ProcessInfo.processInfo.systemUptime) }
+        do {
+            monocularDepthEstimator = try MonocularDepthEstimator()
+        } catch {
+            monocularDepthFailed = true
+            print("Monocular depth estimator unavailable: \(error)")
+        }
+        return monocularDepthEstimator
     }
 
     private func loadBrailleSegmenterIfNeeded() -> BrailleBlockSegmenter? {
@@ -950,11 +1019,16 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         }
         let primaryDetection = shown.first
         // A close obstacle shows as a warning (within 1.5 m) or danger (within 1 m);
-        // a red or flashing pedestrian signal also raises the display floor so it never shows as CLEAR.
+        // an unclassified monocular barrier (wall, glass door, dark obstacle) also raises risk;
+        // a red or flashing pedestrian signal raises the display floor so it never shows as CLEAR.
         let obstacleRisk = result.closeObstacle.map { $0.distance < 1.0 ? 90 : 70 } ?? 0
+        let barrierRisk = result.corridorProfile?.unclassifiedBarrier.map { $0.distanceMeters < 1.15 ? 88 : 68 } ?? 0
         let dropOffRisk = result.groundDropOff?.displayRisk ?? 0
         let signalRisk = activeSignal?.state.minimumDisplayRisk ?? 0
-        let riskScore = max(max(primaryDetection.map(GuidanceRules.displayRisk) ?? 0, obstacleRisk), max(signalRisk, dropOffRisk))
+        let riskScore = max(
+            max(primaryDetection.map(GuidanceRules.displayRisk) ?? 0, max(obstacleRisk, barrierRisk)),
+            max(signalRisk, dropOffRisk)
+        )
         if riskScore >= displayedRiskScore || now - displayedRiskTime > riskDisplayHold {
             displayedRiskScore = riskScore
             displayedRiskTime = now
@@ -980,7 +1054,8 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             }
         }
 
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
             self.frameClock.frameArrived(at: capturedAt)
             guard self.currentMode == .liveAnalyzing else { return }
 
@@ -1034,6 +1109,14 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             if self.activeDropOff != result.groundDropOff {
                 self.activeDropOff = result.groundDropOff
             }
+            let nextBypass = result.corridorProfile?.safeBypass ?? .straight
+            if self.activeBypassDirection != nextBypass {
+                self.activeBypassDirection = nextBypass
+            }
+            let nextBarrier = result.corridorProfile?.unclassifiedBarrier
+            if self.activeUnclassifiedBarrier != nextBarrier {
+                self.activeUnclassifiedBarrier = nextBarrier
+            }
 
             #if DEBUG
             if self.debugVideoFeeder != nil, let topBox = boxes.first {
@@ -1050,11 +1133,44 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
                 NSLog("[GilnunSim] GUIDE risk=%d pan=[%@] text=%@", displayedRisk, panLog, result.voiceGuide)
             }
             #endif
-            self.speechManager.speakGuidance(
-                sentences: result.sentences,
-                priority: result.speechPriority,
-                onDropped: forget
-            )
+
+            // If Apple On-Device FoundationModels LLM (or Personal BYOK Gemini Flash-Lite) is available
+            // and this is a non-stop single-event guidance update, dynamically rephrase via LLM within
+            // the hard <= 420 ms deadline; otherwise speak the contextual NLG sentence immediately.
+            let narrator = self.sceneAnalyzer.narrator
+            if !result.isStopWarning,
+               result.narrationContexts.count == 1,
+               result.sentences.count == 1,
+               let nCtx = result.narrationContexts.first,
+               !nCtx.isStopUrgent,
+               narrator.isLiveLLMAvailable {
+                let fallbackText = result.voiceGuide
+                let pan = result.sentences[0].pan
+                let priority = result.speechPriority
+                Task { @MainActor [weak self] in
+                    guard let self, self.currentMode == .liveAnalyzing else {
+                        forget()
+                        return
+                    }
+                    let generated = await narrator.generateAsync(nCtx, fallback: fallbackText)
+                    guard self.currentMode == .liveAnalyzing else {
+                        forget()
+                        return
+                    }
+                    self.latestGuide = generated
+                    self.speechManager.speakGuidance(
+                        sentences: [SpokenSentence(text: generated, pan: pan)],
+                        priority: priority,
+                        onDropped: forget
+                    )
+                }
+            } else {
+                self.speechManager.speakGuidance(
+                    sentences: result.sentences,
+                    priority: result.speechPriority,
+                    onDropped: forget
+                )
+            }
         }
     }
 

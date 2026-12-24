@@ -14,6 +14,10 @@ nonisolated struct LiveSceneResult {
     var closeObstacle: CloseObstacle?
     /// A downward step, curb drop, or descending staircase ahead, from LiDAR depth.
     var groundDropOff: GroundDropOff?
+    /// Dense monocular/fused depth corridor clearance + unclassified wall/door/dark barrier.
+    var corridorProfile: DepthCorridorProfile?
+    /// Structured narration contexts for optional async on-device LLM (`FoundationModels`) phrasing.
+    var narrationContexts: [NarrationContext] = []
     /// The sentence starts with a warning to stop for an obstacle within a meter.
     var isStopWarning = false
     /// It says that what the sentence before named is now coming at the user in the walking line.
@@ -124,6 +128,7 @@ nonisolated final class SceneAnalyzer {
         fileprivate let events: [GuidanceEventTracker.Commit]
         fileprivate let obstacle: CloseObstacleTracker.Commit?
         fileprivate let dropOff: GroundDropOffTracker.Commit?
+        fileprivate let barrier: UnclassifiedBarrierTracker.Commit?
     }
 
     /// Boxes smaller than 1% of the frame are ignored.
@@ -133,11 +138,18 @@ nonisolated final class SceneAnalyzer {
     private let eventTracker: GuidanceEventTracker
     private let obstacleTracker = CloseObstacleTracker()
     private let dropOffTracker = GroundDropOffTracker()
+    private let barrierTracker = UnclassifiedBarrierTracker()
+    let narrator = GenerativeGuidanceNarrator()
+    private let useGenerativeNarration: Bool
     /// Changes on every reset, so tokens from before it are ignored.
     private var generation = 0
 
-    init(eventTracker: GuidanceEventTracker = GuidanceEventTracker(calmerSpeech: true)) {
+    init(
+        eventTracker: GuidanceEventTracker = GuidanceEventTracker(calmerSpeech: true),
+        useGenerativeNarration: Bool = false
+    ) {
         self.eventTracker = eventTracker
+        self.useGenerativeNarration = useGenerativeNarration
     }
 
     func reset() {
@@ -146,6 +158,9 @@ nonisolated final class SceneAnalyzer {
         eventTracker.reset()
         obstacleTracker.reset()
         dropOffTracker.reset()
+        barrierTracker.reset()
+        // Keep `narrator` anti-repetition memory across scene resets so back-to-back alerts
+        // never repeat the same sentence phrasing.
     }
 
     /// The sentence was never heard: the speech queue dropped it or something cut it off.
@@ -162,6 +177,9 @@ nonisolated final class SceneAnalyzer {
         }
         if let dropOff = token.dropOff {
             dropOffTracker.rollback(dropOff)
+        }
+        if let barrier = token.barrier {
+            barrierTracker.rollback(barrier)
         }
     }
 
@@ -180,6 +198,9 @@ nonisolated final class SceneAnalyzer {
         frameSize: CGSize,
         now: TimeInterval,
         depth: DepthMap? = nil,
+        depthIsHardwareLiDAR: Bool = true,
+        monocularField: MonocularDepthField? = nil,
+        monocularScale: Double = 1.10,
         gravity: (x: Double, y: Double, z: Double)? = nil,
         walkingSpeed: Double? = nil,
         focalLength: Double? = nil,
@@ -211,6 +232,7 @@ nonisolated final class SceneAnalyzer {
                 areaRatio: areaRatio,
                 verticalRatio: rounded(max(0, min(1, raw.bbox.y2 / max(1, frameHeight))), places: 4),
                 distanceMeters: depth?.distance(to: raw.bbox, uprightFrameSize: frameSize)
+                    ?? monocularField?.estimatedDistance(for: raw.bbox, frameSize: frameSize, scaleFactor: monocularScale)
             )
         }
 
@@ -238,10 +260,15 @@ nonisolated final class SceneAnalyzer {
         }
 
         let prioritized = GuidanceRules.enrichAndPrioritize(detections)
+        let corridor = monocularField?.analyzeCorridors(
+            scaleFactor: monocularScale,
+            detections: prioritized,
+            frameSize: frameSize
+        )
 
         var obstacle: CloseObstacle?
         var dropOff: GroundDropOff?
-        if let depth, let gravity {
+        if depthIsHardwareLiDAR, let depth, let gravity {
             obstacle = CloseObstacleDetector.find(in: depth, gravity: gravity)
             dropOff = GroundDropOffDetector.find(in: depth, gravity: gravity)
         }
@@ -274,15 +301,28 @@ nonisolated final class SceneAnalyzer {
             _ = obstacleTracker.update(nil, now: now)
         }
 
-        guard !prioritized.isEmpty || obstacle != nil || dropOff != nil else {
+        // Unclassified monocular-depth barrier (walls, glass doors, dark night obstacles outside
+        // the 31 YOLO classes): announce when no LiDAR CloseObstacle or center YOLO event already spoke.
+        let centerEventSpoken = events.contains { $0.detection.position == .center || GuidanceRules.reachesPath($0.detection) }
+        var barrierWarning: UnclassifiedBarrier?
+        var barrierCommit: UnclassifiedBarrierTracker.Commit?
+        if obstacle == nil && !centerEventSpoken {
+            barrierWarning = barrierTracker.update(corridor?.unclassifiedBarrier, now: now)
+            barrierCommit = barrierWarning == nil ? nil : barrierTracker.lastCommit
+        } else if corridor?.unclassifiedBarrier == nil {
+            _ = barrierTracker.update(nil, now: now)
+        }
+
+        guard !prioritized.isEmpty || obstacle != nil || dropOff != nil || corridor?.unclassifiedBarrier != nil else {
             // Nothing to say, but the tracker still holds a walking direction (for the trace).
             var empty = LiveSceneResult.empty
+            empty.corridorProfile = corridor
             empty.walkingHeading = approachTracker.currentHeading
             return empty
         }
 
         // A spoken depth warning leaves room for at most one detector sentence, so speech stays short.
-        let depthWarningCount = (warning != nil ? 1 : 0) + (dropWarning != nil ? 1 : 0)
+        let depthWarningCount = (warning != nil ? 1 : 0) + (dropWarning != nil ? 1 : 0) + (barrierWarning != nil ? 1 : 0)
         let maxDetectorEvents = max(0, 2 - depthWarningCount)
         if events.count > maxDetectorEvents {
             for extra in events.dropFirst(maxDetectorEvents).reversed() {
@@ -293,19 +333,98 @@ nonisolated final class SceneAnalyzer {
             events = Array(events.prefix(maxDetectorEvents))
         }
 
-        var spokenSentences = events.map {
-            SpokenSentence(text: $0.message, pan: SpatialAudio.pan(for: $0.detection.bbox, frameWidth: frameWidth))
+        var narrationContexts: [NarrationContext] = []
+        var spokenSentences: [SpokenSentence] = []
+        if useGenerativeNarration {
+            for (idx, event) in events.enumerated() {
+                let det = event.detection
+                let companion: SceneDetection? = (idx == 0 && events.count == 1)
+                    ? prioritized.first(where: { $0.label != det.label || $0.position != det.position })
+                    : nil
+                let isStop = (standIn.map { $0.distance < 1.0 } ?? false)
+                    || (det.distanceMeters.map { $0 < 1.05 } ?? false && (det.position == .center || GuidanceRules.reachesPath(det)))
+                let ctx = NarrationContext(
+                    primaryLabel: det.label,
+                    primaryNoun: det.koreanLabel,
+                    position: det.position,
+                    distanceMeters: det.distanceMeters,
+                    riskLevel: det.riskLevel,
+                    eventType: event.type,
+                    isApproaching: det.approaching,
+                    isCrossing: det.crossing,
+                    isFixedObject: GuidanceRules.isFixed(det.label),
+                    isStopUrgent: isStop,
+                    secondaryNoun: companion?.koreanLabel,
+                    secondaryPosition: companion?.position,
+                    corridor: corridor
+                )
+                narrationContexts.append(ctx)
+                spokenSentences.append(
+                    SpokenSentence(
+                        text: narrator.composeImmediate(ctx),
+                        pan: SpatialAudio.pan(for: det.bbox, frameWidth: frameWidth)
+                    )
+                )
+            }
+        } else {
+            spokenSentences = events.map {
+                SpokenSentence(text: $0.message, pan: SpatialAudio.pan(for: $0.detection.bbox, frameWidth: frameWidth))
+            }
+        }
+
+        if let barrierWarning {
+            let isStop = barrierWarning.distanceMeters < 1.10
+            let barrierCtx = NarrationContext(
+                primaryLabel: "unclassified_barrier",
+                primaryNoun: barrierWarning.koreanNoun,
+                position: barrierWarning.position,
+                distanceMeters: barrierWarning.distanceMeters,
+                riskLevel: isStop ? .critical : .high,
+                eventType: .newObject,
+                isApproaching: false,
+                isCrossing: false,
+                isFixedObject: true,
+                isStopUrgent: isStop,
+                secondaryNoun: prioritized.first?.koreanLabel,
+                secondaryPosition: prioritized.first?.position,
+                corridor: corridor
+            )
+            let barrierText = narrator.composeImmediate(barrierCtx)
+            narrationContexts.insert(barrierCtx, at: 0)
+            spokenSentences.insert(SpokenSentence(text: barrierText, pan: 0), at: 0)
         }
         if let dropWarning {
             spokenSentences.insert(SpokenSentence(text: GroundDropOffTracker.message(for: dropWarning), pan: 0), at: 0)
         }
         if let warning {
             let insertAt = (dropWarning != nil && dropWarning!.distance < warning.distance) ? 1 : 0
-            spokenSentences.insert(SpokenSentence(text: CloseObstacleTracker.message(for: warning), pan: 0), at: min(insertAt, spokenSentences.count))
+            let warnText: String
+            if useGenerativeNarration {
+                let warnCtx = NarrationContext(
+                    primaryLabel: "close_obstacle",
+                    primaryNoun: warning.isHeadHeight ? "머리 높이 장애물" : "앞쪽 장애물",
+                    position: .center,
+                    distanceMeters: warning.distance,
+                    riskLevel: warning.distance < 1.0 ? .critical : .high,
+                    eventType: .newObject,
+                    isApproaching: false,
+                    isCrossing: false,
+                    isFixedObject: true,
+                    isStopUrgent: warning.distance < 1.0,
+                    secondaryNoun: nil,
+                    secondaryPosition: nil,
+                    corridor: corridor
+                )
+                narrationContexts.insert(warnCtx, at: min(insertAt, narrationContexts.count))
+                warnText = narrator.composeImmediate(warnCtx)
+            } else {
+                warnText = CloseObstacleTracker.message(for: warning)
+            }
+            spokenSentences.insert(SpokenSentence(text: warnText, pan: 0), at: min(insertAt, spokenSentences.count))
         }
         // Within a meter, the sentence standing in for the warning says what the warning says
         // first; the detector's own wording often does not ask the user to stop.
-        if let standIn, standIn.distance < 1.0, !spokenSentences.contains(where: { $0.text.contains("멈춰") }) {
+        if !useGenerativeNarration, let standIn, standIn.distance < 1.0, !spokenSentences.contains(where: { $0.text.contains("멈춰") }) {
             let leadPan = spokenSentences.first?.pan ?? 0
             spokenSentences.insert(SpokenSentence(text: "멈춰 주세요.", pan: leadPan), at: 0)
         }
@@ -313,16 +432,11 @@ nonisolated final class SceneAnalyzer {
         // high within 1.5 m, and within a meter a stop warning that outranks other critical speech.
         let urgentObstacle = warning ?? standIn
         let obstacleUrgency = urgentObstacle.map { $0.distance < 1.0 ? RiskLevel.critical : .high }
+        let barrierUrgency = barrierWarning.map { $0.distanceMeters < 1.10 ? RiskLevel.critical : .high }
         let dropUrgency = dropWarning.map { ($0.distance < 1.2 || ($0.kind == .stairsDown && $0.distance < 1.8)) ? RiskLevel.critical : .high }
-        let combinedDepthUrgency: RiskLevel? = {
-            switch (obstacleUrgency, dropUrgency) {
-            case let (a?, b?): return max(a, b)
-            case let (a?, nil): return a
-            case let (nil, b?): return b
-            case (nil, nil): return nil
-            }
-        }()
+        let combinedDepthUrgency: RiskLevel? = [obstacleUrgency, barrierUrgency, dropUrgency].compactMap { $0 }.max()
         let isDepthStop = (urgentObstacle.map { $0.distance < 1.0 } ?? false)
+            || (barrierWarning.map { $0.distanceMeters < 1.10 } ?? false)
             || (dropWarning.map { $0.distance < 1.2 } ?? false)
 
         let priority = SpeechPriority(
@@ -331,9 +445,15 @@ nonisolated final class SceneAnalyzer {
             isStopWarning: isDepthStop
         )
         let commits = events.compactMap(\.commit)
-        let token = commits.isEmpty && obstacleCommit == nil && dropCommit == nil
+        let token = commits.isEmpty && obstacleCommit == nil && dropCommit == nil && barrierCommit == nil
             ? nil
-            : SpeechToken(generation: generation, events: commits, obstacle: obstacleCommit, dropOff: dropCommit)
+            : SpeechToken(
+                generation: generation,
+                events: commits,
+                obstacle: obstacleCommit,
+                dropOff: dropCommit,
+                barrier: barrierCommit
+            )
         return LiveSceneResult(
             voiceGuide: spokenSentences.map(\.text).joined(separator: " "),
             voiceUrgency: priority.urgency,
@@ -341,6 +461,8 @@ nonisolated final class SceneAnalyzer {
             sentences: spokenSentences,
             closeObstacle: obstacle,
             groundDropOff: dropOff,
+            corridorProfile: corridor,
+            narrationContexts: narrationContexts,
             isStopWarning: priority.isStopWarning,
             isApproachFollowUp: priority.isApproachFollowUp,
             withoutCrossing: priority.withoutCrossing,

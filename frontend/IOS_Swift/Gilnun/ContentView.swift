@@ -444,6 +444,19 @@ struct ContentView: View {
                             .background(effectiveInk, ignoresSafeAreaEdges: [])
                             .allowsHitTesting(false)
                             .accessibilityLabel("보행 신호 상태: \(signal.state.heroHeadline)")
+                    } else if severity != .calm,
+                              let bypassBadge = cam.activeBypassDirection.badgeText,
+                              !cam.isCameraDenied,
+                              cam.cameraStopMessage == nil {
+                        Text(bypassBadge)
+                            .font(.subheadline.weight(.black))
+                            .tracking(0.4)
+                            .foregroundStyle(effectiveSurface)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(effectiveInk, ignoresSafeAreaEdges: [])
+                            .allowsHitTesting(false)
+                            .accessibilityLabel("추천 회피 통로: \(bypassBadge)")
                     }
 
                     Text(copy.giant)
@@ -766,6 +779,9 @@ struct ContentView: View {
             }
             return "\(box.label) · \(box.positionLabel)"
         }
+        if let barrier = cam.activeUnclassifiedBarrier {
+            return String(format: "%@ · %.1FM", barrier.shortLabel, barrier.distanceMeters)
+        }
         switch severity {
         case .danger:  return "STOP"
         case .warning: return "CAUTION"
@@ -808,6 +824,13 @@ struct ContentView: View {
         if let box = primaryBox {
             let meta = [box.positionLabel, box.distanceText].compactMap { $0 }.joined(separator: " · ")
             return ("\(box.label) 감지", meta.isEmpty ? "주변을 계속 살피고 있어요" : meta)
+        }
+        if let barrier = cam.activeUnclassifiedBarrier {
+            let bypassHint = cam.activeBypassDirection.badgeText ?? "속도를 늦춰 주변을 살펴 주세요"
+            return (
+                "\(barrier.shortLabel) 감지",
+                String(format: "정면 약 %.1fm · %@", barrier.distanceMeters, bypassHint)
+            )
         }
         return (
             cam.isLiveAnalysisRunning ? "직진 안전" : "준비 중",

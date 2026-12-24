@@ -70,7 +70,7 @@ SIMCTL_CHILD_GILNUN_VIDEO_FEED="$VIDEO" xcrun simctl launch "$SIM_UDID" com.minh
 
 echo "Waiting for Core ML warm-up and virtual camera feed start..."
 READY=0
-for _ in $(seq 1 30); do
+for _ in $(seq 1 80); do
     if xcrun simctl spawn "$SIM_UDID" log show --last 8s --style compact --predicate 'process == "Gilnun"' 2>/dev/null \
         | grep -q "\[GilnunSim\] Streaming virtual camera feed"; then
         READY=1
@@ -80,7 +80,7 @@ for _ in $(seq 1 30); do
 done
 
 if [ "$READY" -ne 1 ]; then
-    echo "[FAIL] Simulator did not start virtual camera feed within 15s" >&2
+    echo "[FAIL] Simulator did not start virtual camera feed within 40s" >&2
     exit 1
 fi
 

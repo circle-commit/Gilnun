@@ -2,6 +2,8 @@
 # Checks the iOS on-device pipeline on macOS:
 #   - live-guidance Swift port vs. the Python backend (fixtures from guidance_fixtures.py)
 #   - Core ML detector vs. PyTorch reference detections (detector_golden.json)
+#   - Core ML monocular depth (Depth Anything V2 Small), LiDAR fusion, corridor & wall finder,
+#     and generative contextual Korean NLG
 # Requires Xcode command line tools and python3 (standard library only).
 set -euo pipefail
 
@@ -15,6 +17,7 @@ export CLANG_MODULE_CACHE_PATH="$WORK_DIR/clang-module-cache"
 python3 "$TESTS_DIR/guidance_fixtures.py" "$WORK_DIR/guidance_fixtures.json"
 xcrun coremlcompiler compile "$APP_DIR/SidewalkDetector.mlpackage" "$WORK_DIR" > /dev/null
 xcrun coremlcompiler compile "$APP_DIR/BrailleBlockModel.mlpackage" "$WORK_DIR" > /dev/null
+xcrun coremlcompiler compile "$APP_DIR/MonocularDepth.mlpackage" "$WORK_DIR" > /dev/null
 
 # Same isolation settings as the app target.
 xcrun swiftc -swift-version 5 -default-isolation MainActor -O \
@@ -22,6 +25,8 @@ xcrun swiftc -swift-version 5 -default-isolation MainActor -O \
     "$APP_DIR/DepthMap.swift" \
     "$APP_DIR/CloseObstacle.swift" \
     "$APP_DIR/GroundDropOff.swift" \
+    "$APP_DIR/MonocularDepthEstimator.swift" \
+    "$APP_DIR/GenerativeGuidanceNarrator.swift" \
     "$APP_DIR/ApproachTracker.swift" \
     "$APP_DIR/WalkingSpeedEstimator.swift" \
     "$APP_DIR/CameraYawTracker.swift" \
@@ -53,6 +58,7 @@ xcrun swiftc -swift-version 5 -default-isolation MainActor -O \
     "$TESTS_DIR/SpatialAudioAndHapticTests.swift" \
     "$TESTS_DIR/ShortcutRouterTests.swift" \
     "$TESTS_DIR/SceneQATests.swift" \
+    "$TESTS_DIR/MonocularDepthAndNLGTests.swift" \
     "$TESTS_DIR/main.swift" \
     -o "$WORK_DIR/GilnunTests"
 
@@ -62,4 +68,5 @@ xcrun swiftc -swift-version 5 -default-isolation MainActor -O \
     "$TESTS_DIR/detector_golden.json" \
     "$REPO_ROOT" \
     "$WORK_DIR/BrailleBlockModel.mlmodelc" \
-    "$TESTS_DIR/braille_golden.json"
+    "$TESTS_DIR/braille_golden.json" \
+    "$WORK_DIR/MonocularDepth.mlmodelc"

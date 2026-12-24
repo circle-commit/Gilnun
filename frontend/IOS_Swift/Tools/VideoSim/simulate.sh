@@ -11,7 +11,7 @@ CACHE_DIR="${TMPDIR:-/tmp}/gilnun-videosim-cache"
 mkdir -p "$CACHE_DIR"
 
 # Recompile Core ML packages when missing, partially cleaned from TMPDIR, or modified
-for PKG in SidewalkDetector BrailleBlockModel; do
+for PKG in SidewalkDetector BrailleBlockModel MonocularDepth; do
     SRC_PKG="$APP_DIR/$PKG.mlpackage"
     DST_MLMODELC="$CACHE_DIR/$PKG.mlmodelc"
     if [ ! -f "$DST_MLMODELC/coremldata.bin" ] || [ ! -f "$DST_MLMODELC/model.mil" ] || [ "$SRC_PKG/Data/com.apple.CoreML/weights/weight.bin" -nt "$DST_MLMODELC/coremldata.bin" ]; then
@@ -21,6 +21,7 @@ for PKG in SidewalkDetector BrailleBlockModel; do
 done
 
 STAMP="$(cat "$APP_DIR/SceneDetection.swift" "$APP_DIR/DepthMap.swift" "$APP_DIR/CloseObstacle.swift" "$APP_DIR/GroundDropOff.swift" \
+    "$APP_DIR/MonocularDepthEstimator.swift" "$APP_DIR/SceneQAService.swift" "$APP_DIR/GenerativeGuidanceNarrator.swift" \
     "$APP_DIR/ApproachTracker.swift" "$APP_DIR/WalkingSpeedEstimator.swift" "$APP_DIR/CameraYawTracker.swift" \
     "$APP_DIR/GuidanceEngine.swift" "$APP_DIR/SceneAnalyzer.swift" "$APP_DIR/ObjectDetector.swift" \
     "$APP_DIR/BrailleBlockSegmenter.swift" "$APP_DIR/PedestrianSignal.swift" "$APP_DIR/SpatialAudio.swift" "$APP_DIR/SpeechQueue.swift" "$HERE/main.swift" | shasum | cut -c1-12)"
@@ -32,6 +33,9 @@ if [ ! -x "$BIN" ]; then
         "$APP_DIR/DepthMap.swift" \
         "$APP_DIR/CloseObstacle.swift" \
         "$APP_DIR/GroundDropOff.swift" \
+        "$APP_DIR/MonocularDepthEstimator.swift" \
+        "$APP_DIR/SceneQAService.swift" \
+        "$APP_DIR/GenerativeGuidanceNarrator.swift" \
         "$APP_DIR/ApproachTracker.swift" \
         "$APP_DIR/WalkingSpeedEstimator.swift" \
         "$APP_DIR/CameraYawTracker.swift" \
@@ -60,4 +64,5 @@ exec "$BIN" \
     --video "$VIDEO_ARG" \
     --detector "$CACHE_DIR/SidewalkDetector.mlmodelc" \
     --braille "$CACHE_DIR/BrailleBlockModel.mlmodelc" \
+    --depth "$CACHE_DIR/MonocularDepth.mlmodelc" \
     "$@"

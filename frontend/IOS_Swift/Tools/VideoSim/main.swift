@@ -20,6 +20,7 @@ struct SimArguments {
     var videoPath: String = ""
     var detectorModelPath: String = ""
     var brailleModelPath: String = ""
+    var depthModelPath: String = ""
     var outVideoPath: String?
     var outJSONPath: String?
     var analysisInterval: Double = 0.2
@@ -40,6 +41,7 @@ func parseArguments() -> SimArguments {
         case "--video": args.videoPath = it.next() ?? ""
         case "--detector": args.detectorModelPath = it.next() ?? ""
         case "--braille": args.brailleModelPath = it.next() ?? ""
+        case "--depth": args.depthModelPath = it.next() ?? ""
         case "--out-video": args.outVideoPath = it.next()
         case "--out-json": args.outJSONPath = it.next()
         case "--interval": args.analysisInterval = Double(it.next() ?? "0.2") ?? 0.2
@@ -357,7 +359,12 @@ if let sampleOut = args.makeSamplePath {
 }
 let detector = try ObjectDetector(compiledModelURL: URL(fileURLWithPath: args.detectorModelPath))
 let brailleSegmenter = try BrailleBlockSegmenter(compiledModelURL: URL(fileURLWithPath: args.brailleModelPath))
-let sceneAnalyzer = SceneAnalyzer()
+let monocularDepth = args.depthModelPath.isEmpty
+    ? nil
+    : (try? MonocularDepthEstimator(compiledModelURL: URL(fileURLWithPath: args.depthModelPath)))
+var cachedMonoField: MonocularDepthField?
+var monoScaleEMA: Double = 1.10
+let sceneAnalyzer = SceneAnalyzer(useGenerativeNarration: true)
 let brailleTracker = BrailleBlockTracker()
 let signalTracker = PedestrianSignalTracker()
 var speechQueue = GuidanceSpeechQueue<QueuedSpeech>()
@@ -432,6 +439,8 @@ while let sample = trackOutput.copyNextSampleBuffer() {
         sceneAnalyzer.reset()
         brailleTracker.reset()
         signalTracker.reset()
+        cachedMonoField = nil
+        monoScaleEMA = 1.10
         _ = speechQueue.clear()
         playing = nil
     }
@@ -477,6 +486,11 @@ while let sample = trackOutput.copyNextSampleBuffer() {
         let t0 = CFAbsoluteTimeGetCurrent()
         let rawDetections = (try? detector.detect(in: ciImage)) ?? []
         let mask = (try? brailleSegmenter.segment(in: ciImage)) ?? .empty
+        if cachedMonoField == nil || analyzedFrames % 2 == 0 {
+            if let estimated = try? monocularDepth?.estimate(in: ciImage) {
+                cachedMonoField = estimated
+            }
+        }
         totalInferenceMs += (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
         analyzedFrames += 1
 
@@ -488,13 +502,25 @@ while let sample = trackOutput.copyNextSampleBuffer() {
         }
 
         // Standard ~62 deg vertical portrait FOV -> focal length in upright pixels
+        let simGravity = (x: 0.0, y: -0.98, z: -0.18)
+        let calibratedDepth: DepthMap? = cachedMonoField.map { field in
+            field.calibratedDepthMap(
+                fusing: nil,
+                gravity: simGravity,
+                verticalFOVDegrees: 62.0,
+                scaleEMA: &monoScaleEMA
+            ).depthMap
+        }
         let focalLength = Double(frameSize.height) / 2.0 / tan(62.0 * .pi / 360.0)
         var result = sceneAnalyzer.analyze(
             rawDetections,
             frameSize: frameSize,
             now: simNow,
-            depth: nil,
-            gravity: (x: 0, y: -0.98, z: -0.18),
+            depth: calibratedDepth,
+            depthIsHardwareLiDAR: false,
+            monocularField: cachedMonoField,
+            monocularScale: monoScaleEMA,
+            gravity: simGravity,
             walkingSpeed: args.walkingSpeed,
             focalLength: focalLength,
             cameraYaw: nil
