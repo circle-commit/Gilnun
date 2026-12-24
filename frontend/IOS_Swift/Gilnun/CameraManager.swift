@@ -44,7 +44,9 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     @Published var isSceneQALoading = false
     @Published var latestSceneQAAnswer: String?
     @Published var sceneQAConnectionBadge: String = SceneQAClient.currentMode().badgeText
+    @Published var isSceneQASetupRecommended = (SceneQAClient.currentMode() == .needsSetup)
     @Published var isSceneQASettingsPresented = false
+    private var hasAnnouncedSceneQASetupTip = false
     #if DEBUG
     /// Upright frame rendered by `-GilnunVideoFeed` when running in the iOS Simulator without a camera.
     @Published var debugPreviewImage: CGImage?
@@ -116,6 +118,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     private let sceneQAClient = SceneQAClient()
     private let sceneQAImageContext = CIContext(options: [.cacheIntermediates: false])
     private let latestUprightFrameStorage = Locked<CIImage?>(nil)
+    private let latestLiveDetectionsStorage = Locked<[SceneDetection]>([])
     private let modeStorage = Locked<ProcessingMode>(.liveAnalyzing)
     private nonisolated var currentMode: ProcessingMode {
         get { modeStorage.value }
@@ -231,6 +234,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             latestLiveDirection = "center"
             latestLiveRiskScore = 0
             liveBoxes = []
+            latestLiveDetectionsStorage.value = []
             brailleMask = .empty
             pedestrianSignal = nil
             activeDropOff = nil
@@ -241,6 +245,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             latestLiveDirection = "center"
             latestLiveRiskScore = 0
             liveBoxes = []
+            latestLiveDetectionsStorage.value = []
             brailleMask = .empty
             pedestrianSignal = nil
             activeDropOff = nil
@@ -928,6 +933,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         let shouldClearGuide = !hasNewGuide && now - lastLiveGuideTime > liveGuideDisplayDuration
         // Ranked by what is shown, so a capped object beside the path never hides one in it.
         let shown = stableSorted(result.detections) { GuidanceRules.displayRisk($0) > GuidanceRules.displayRisk($1) }
+        latestLiveDetectionsStorage.value = shown
         var boxes = makeLiveBoxes(from: shown, imageSize: frameSize)
         // If no higher-risk obstacle box is highlighted, highlight the tracked pedestrian signal in the reticle.
         if let activeSignal, boxes.first.map({ $0.riskScore < max(55, activeSignal.state.minimumDisplayRisk) }) ?? true {
@@ -1249,10 +1255,49 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         }
     }
 
+    /// Speaks the active live guidance or currently highlighted detection when the user taps the live card.
+    func speakCurrentLiveSummary() {
+        guard currentMode == .liveAnalyzing else { return }
+        if isCameraDenied {
+            hapticManager.play(.cameraStopped)
+            speechManager.speak(cameraAccessMessage)
+            return
+        }
+        if let stopMessage = cameraStopMessage {
+            hapticManager.play(.cameraStopped)
+            speechManager.speak(stopMessage)
+            return
+        }
+        hapticManager.play(.modeChanged)
+        if !latestGuide.isEmpty {
+            speechManager.speak(latestGuide)
+            return
+        }
+        if let dropOff = activeDropOff {
+            speechManager.speak(String(format: "%@ 약 %.1f미터 앞이에요.", dropOff.heroHeadline, dropOff.distance))
+            return
+        }
+        if let signal = pedestrianSignal {
+            speechManager.speak("\(signal.state.heroHeadline). \(signal.state.heroSubtitle)")
+            return
+        }
+        if let box = liveBoxes.first {
+            if let dist = box.distanceText {
+                speechManager.speak("\(box.positionLabel) 약 \(dist)에 \(box.label)이 감지되었어요.")
+            } else {
+                speechManager.speak("\(box.positionLabel)에 \(box.label)이 감지되었어요.")
+            }
+            return
+        }
+        speechManager.speak(isLiveAnalysisRunning ? "전방 보행로가 깨끗해요." : "카메라와 비전 모델을 준비하고 있어요.")
+    }
+
     // MARK: - On-Demand Gemini Scene Description ("길게 눌러 장면 설명 듣기")
 
     func refreshSceneQAConnectionBadge() {
-        sceneQAConnectionBadge = SceneQAClient.currentMode().badgeText
+        let mode = SceneQAClient.currentMode()
+        sceneQAConnectionBadge = mode.badgeText
+        isSceneQASetupRecommended = (mode == .needsSetup)
     }
 
     func dismissSceneDescription() {
@@ -1262,60 +1307,144 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     func repeatSceneDescription() {
         guard let answer = latestSceneQAAnswer, !answer.isEmpty else { return }
         hapticManager.play(.modeChanged)
-        speechManager.speakNotice(answer, priority: SpeechPriority(urgency: .high))
+        speechManager.speak(answer)
     }
 
     func requestSceneDescription(question: String? = nil) {
-        guard !isSceneQALoading else { return }
+        if isSceneQALoading {
+            hapticManager.play(.modeChanged)
+            speechManager.speak("지금 앞 장면을 분석하고 있어요. 잠시만 기다려 주세요.")
+            return
+        }
         guard !isCameraDenied else {
             hapticManager.play(.cameraStopped)
-            speechManager.speakNotice(cameraAccessMessage, priority: SpeechPriority(urgency: .medium))
+            latestSceneQAAnswer = cameraAccessMessage
+            speechManager.speak(cameraAccessMessage)
             return
         }
         if let stopMessage = cameraStopMessage {
             hapticManager.play(.cameraStopped)
-            speechManager.speakNotice(stopMessage, priority: SpeechPriority(urgency: .medium))
+            latestSceneQAAnswer = stopMessage
+            speechManager.speak(stopMessage)
             return
         }
 
         let mode = SceneQAClient.currentMode()
         sceneQAConnectionBadge = mode.badgeText
-        if mode == .needsSetup {
-            hapticManager.play(.modeChanged)
-            isSceneQASettingsPresented = true
-            speechManager.speakNotice(
-                SceneQAClientError.notConfigured.koreanMessage,
-                priority: SpeechPriority(urgency: .medium)
-            )
-            return
-        }
+        isSceneQASetupRecommended = (mode == .needsSetup)
 
         guard let snapshot = latestUprightFrameStorage.value else {
+            let unavailable = SceneQAClientError.frameUnavailable.koreanMessage
             hapticManager.play(.ocrFailed)
-            speechManager.speakNotice(
-                SceneQAClientError.frameUnavailable.koreanMessage,
-                priority: SpeechPriority(urgency: .medium)
-            )
+            latestSceneQAAnswer = unavailable
+            speechManager.speak(unavailable)
             return
         }
 
-        let hint = currentOnDeviceSensorHint()
+        let cachedDetections = latestLiveDetectionsStorage.value
+        let signalState = pedestrianSignal?.state
+        let dropOff = activeDropOff
+        let hasBraille = brailleMask.cells.contains(true)
+        let baseHint = currentOnDeviceSensorHint()
+
         isSceneQALoading = true
         hapticManager.play(.modeChanged)
-        speechManager.speakNotice("앞 장면을 확인하고 있어요.", priority: SpeechPriority(urgency: .medium))
+
+        // Zero-setup offline mode: immediately summarize all detected objects + Korean sign OCR
+        // on-device so the button works out of the box, and surface a one-tap Gemini key CTA.
+        if mode == .needsSetup {
+            let shouldIncludeTip = !hasAnnouncedSceneQASetupTip
+            hasAnnouncedSceneQASetupTip = true
+            speechManager.speak("앞 장면을 확인하고 있어요.")
+            let ciContext = sceneQAImageContext
+            let analyzeOnVideoQueue: (@escaping @Sendable ([SceneDetection]) -> Void) -> Void = { [weak self] done in
+                guard let self else {
+                    done(cachedDetections)
+                    return
+                }
+                if !cachedDetections.isEmpty {
+                    done(cachedDetections)
+                    return
+                }
+                self.videoQueue.async { [weak self] in
+                    guard let self, let detector = self.loadObjectDetectorIfNeeded(),
+                          let raws = try? detector.detect(in: snapshot) else {
+                        done([])
+                        return
+                    }
+                    let frameSize = snapshot.extent.size
+                    let fw = max(1.0, Double(frameSize.width))
+                    let fh = max(1.0, Double(frameSize.height))
+                    let fa = fw * fh
+                    let mapped = raws.compactMap { raw -> SceneDetection? in
+                        let area = min(1.0, raw.bbox.area / fa)
+                        guard area >= 0.008 else { return nil }
+                        return SceneDetection(
+                            label: raw.label,
+                            koreanLabel: SceneAnalyzer.koreanLabels[raw.label] ?? raw.label,
+                            confidence: raw.confidence,
+                            bbox: raw.bbox,
+                            frameWidth: fw,
+                            position: HorizontalPosition(centerX: raw.bbox.centerX, frameWidth: fw),
+                            areaRatio: area,
+                            verticalRatio: max(0, min(1, raw.bbox.y2 / fh)),
+                            distanceMeters: nil
+                        )
+                    }
+                    done(GuidanceRules.enrichAndPrioritize(mapped))
+                }
+            }
+
+            analyzeOnVideoQueue { [weak self] detections in
+                Task.detached(priority: .userInitiated) { [weak self] in
+                    let signTexts = OnDeviceSceneSummarizer.recognizeSignTexts(in: snapshot, context: ciContext)
+                    let summary = OnDeviceSceneSummarizer.summarize(
+                        detections: detections,
+                        signalState: signalState,
+                        dropOff: dropOff,
+                        hasBraille: hasBraille,
+                        signTexts: signTexts,
+                        includeSetupTip: shouldIncludeTip
+                    )
+                    await MainActor.run { [weak self] in
+                        guard let self else { return }
+                        self.isSceneQALoading = false
+                        self.latestSceneQAAnswer = summary
+                        self.sceneQAConnectionBadge = "온디바이스 요약 · AI 키 미연결"
+                        self.isSceneQASetupRecommended = true
+                        self.hapticManager.play(.readableTextConfirmed)
+                        self.speechManager.speak(summary)
+                    }
+                }
+            }
+            return
+        }
+
+        speechManager.speak("앞 장면을 AI로 분석하고 있어요.")
 
         let client = sceneQAClient
         let ciContext = sceneQAImageContext
         Task.detached(priority: .userInitiated) { [weak self] in
+            let signTexts = OnDeviceSceneSummarizer.recognizeSignTexts(in: snapshot, context: ciContext)
+            let enrichedHint: String? = {
+                var parts: [String] = []
+                if let baseHint, !baseHint.isEmpty {
+                    parts.append(baseHint)
+                }
+                if !signTexts.isEmpty {
+                    parts.append("화면 인식 글자: \(signTexts.joined(separator: ", "))")
+                }
+                return parts.isEmpty ? nil : parts.joined(separator: " / ")
+            }()
+
             guard let jpeg = SceneQAImageEncoder.encodeJPEG(frame: snapshot, context: ciContext) else {
                 await MainActor.run { [weak self] in
                     guard let self else { return }
                     self.isSceneQALoading = false
+                    let msg = SceneQAClientError.frameUnavailable.koreanMessage
+                    self.latestSceneQAAnswer = msg
                     self.hapticManager.play(.ocrFailed)
-                    self.speechManager.speakNotice(
-                        SceneQAClientError.frameUnavailable.koreanMessage,
-                        priority: SpeechPriority(urgency: .medium)
-                    )
+                    self.speechManager.speak(msg)
                 }
                 return
             }
@@ -1324,35 +1453,58 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
                 let result = try await client.describeScene(
                     jpegData: jpeg,
                     question: question,
-                    detectorHint: hint
+                    detectorHint: enrichedHint
                 )
                 await MainActor.run { [weak self] in
                     guard let self else { return }
                     self.isSceneQALoading = false
                     self.latestSceneQAAnswer = result.answer
                     self.sceneQAConnectionBadge = result.quotaSummaryBadge
+                    self.isSceneQASetupRecommended = false
                     self.hapticManager.play(.readableTextConfirmed)
-                    self.speechManager.speakNotice(result.answer, priority: SpeechPriority(urgency: .high))
+                    self.speechManager.speak(result.answer)
                 }
             } catch let error as SceneQAClientError {
+                let offlineFallback = OnDeviceSceneSummarizer.summarize(
+                    detections: cachedDetections,
+                    signalState: signalState,
+                    dropOff: dropOff,
+                    hasBraille: hasBraille,
+                    signTexts: signTexts,
+                    includeSetupTip: false
+                )
                 await MainActor.run { [weak self] in
                     guard let self else { return }
                     self.isSceneQALoading = false
-                    self.latestSceneQAAnswer = error.koreanMessage
                     if error == .notConfigured {
+                        self.isSceneQASetupRecommended = true
                         self.isSceneQASettingsPresented = true
+                        self.latestSceneQAAnswer = error.koreanMessage
+                        self.hapticManager.play(.ocrFailed)
+                        self.speechManager.speak(error.koreanMessage)
+                    } else {
+                        let combined = "\(error.koreanMessage) 온디바이스 요약: \(offlineFallback)"
+                        self.latestSceneQAAnswer = combined
+                        self.hapticManager.play(.ocrFailed)
+                        self.speechManager.speak(combined)
                     }
-                    self.hapticManager.play(.ocrFailed)
-                    self.speechManager.speakNotice(error.koreanMessage, priority: SpeechPriority(urgency: .medium))
                 }
             } catch {
-                let fallback = "네트워크 연결이 불안정해 AI 장면 설명을 가져오지 못했어요."
+                let offlineFallback = OnDeviceSceneSummarizer.summarize(
+                    detections: cachedDetections,
+                    signalState: signalState,
+                    dropOff: dropOff,
+                    hasBraille: hasBraille,
+                    signTexts: signTexts,
+                    includeSetupTip: false
+                )
+                let fallback = "네트워크가 불안정해 온디바이스 요약으로 안내할게요. \(offlineFallback)"
                 await MainActor.run { [weak self] in
                     guard let self else { return }
                     self.isSceneQALoading = false
                     self.latestSceneQAAnswer = fallback
                     self.hapticManager.play(.ocrFailed)
-                    self.speechManager.speakNotice(fallback, priority: SpeechPriority(urgency: .medium))
+                    self.speechManager.speak(fallback)
                 }
             }
         }

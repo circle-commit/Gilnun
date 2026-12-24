@@ -151,6 +151,10 @@ def extract_interaction_output_text(payload: dict) -> str:
         ]
         if step_texts:
             chunks = step_texts
+    if not chunks:
+        for item in payload.get("outputs") or []:
+            if isinstance(item, dict) and item.get("type") == "text" and item.get("text"):
+                chunks.append(str(item["text"]))
     return clean_spoken_korean(" ".join(chunks))
 
 
@@ -199,6 +203,7 @@ def call_gemini_interactions(
         headers={
             "x-goog-api-key": api_key,
             "Content-Type": "application/json",
+            "Api-Revision": "2026-05-20",
         },
     )
     try:

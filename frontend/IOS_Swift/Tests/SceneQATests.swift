@@ -44,6 +44,7 @@ func runSceneQATests() {
        let json = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any] {
         expect(req.url?.absoluteString == "https://generativelanguage.googleapis.com/v1/interactions", "sceneQA direct: v1 interactions URL")
         expect(req.value(forHTTPHeaderField: "x-goog-api-key") == "AIzaSyUnitKey9999", "sceneQA direct: x-goog-api-key header")
+        expect(req.value(forHTTPHeaderField: "Api-Revision") == "2026-05-20", "sceneQA direct: sends Api-Revision 2026-05-20 header")
         expect((json["model"] as? String) == "gemini-3.5-flash-lite", "sceneQA direct: uses current gemini-3.5-flash-lite model")
         expect((json["store"] as? Bool) == false, "sceneQA direct: store=false privacy-by-default")
         if let inputs = json["input"] as? [[String: Any]], inputs.count == 2 {
@@ -148,5 +149,80 @@ func runSceneQATests() {
     expect(
         quotaErrorText?.contains("개인 Gemini API 키") == true,
         "sceneQA proxy 429: surfaces Korean BYOK upgrade message when daily free limit is reached"
+    )
+
+    // 5. Instant On-Device Scene Summarizer (zero-setup & offline fallback) + automatic model fallback
+    let carCenter = SceneDetection(
+        label: "car",
+        koreanLabel: "차량",
+        confidence: 0.88,
+        bbox: BoundingBox(x1: 420, y1: 720, x2: 680, y2: 1120),
+        frameWidth: 1080,
+        position: .center,
+        areaRatio: 0.05,
+        verticalRatio: 0.58,
+        distanceMeters: 4.2
+    )
+    let signRight = SceneDetection(
+        label: "movable_signage",
+        koreanLabel: "입간판",
+        confidence: 0.77,
+        bbox: BoundingBox(x1: 790, y1: 680, x2: 1040, y2: 1420),
+        frameWidth: 1080,
+        position: .right,
+        areaRatio: 0.09,
+        verticalRatio: 0.74,
+        distanceMeters: 2.1
+    )
+    let offlineSummary = OnDeviceSceneSummarizer.summarize(
+        detections: [carCenter, signRight],
+        signalState: .red,
+        dropOff: nil,
+        hasBraille: true,
+        signTexts: ["24시 약국"],
+        includeSetupTip: true
+    )
+    expect(
+        offlineSummary.contains("빨간불")
+            && offlineSummary.contains("정면에 차량")
+            && offlineSummary.contains("오른쪽에 입간판")
+            && offlineSummary.contains("점자블록")
+            && offlineSummary.contains("24시 약국")
+            && offlineSummary.contains("열쇠 버튼"),
+        "sceneQA offline summarizer: combines multi-object directions, signal, braille, OCR sign text, and setup tip: \(offlineSummary)"
+    )
+
+    let fallbackSem = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) var fallbackResult: SceneQAResult?
+    Task.detached {
+        let fallbackClient = SceneQAClient { request in
+            if request.url?.absoluteString.contains("/v1/interactions") == true {
+                let http = HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!
+                return (Data("{\"error\":\"not found\"}".utf8), http)
+            }
+            let payload: [String: Any] = [
+                "id": "v1beta_fallback",
+                "model": "gemini-helium",
+                "outputs": [
+                    ["type": "text", "text": "정면에 차량과 오른쪽에 입간판이 있어요."]
+                ],
+            ]
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            let http = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (data, http)
+        }
+        fallbackResult = try? await fallbackClient.describeScene(
+            jpegData: sampleBytes,
+            userAPIKey: "AIzaSyFallbackKey9999",
+            backendURL: nil,
+            deviceID: "test-device"
+        )
+        fallbackSem.signal()
+    }
+    _ = fallbackSem.wait(timeout: .now() + 5.0)
+    expect(
+        fallbackResult?.answer == "정면에 차량과 오른쪽에 입간판이 있어요."
+            && fallbackResult?.model == "gemini-helium",
+        "sceneQA BYOK fallback: retries with gemini-helium on v1beta when primary v1 model returns 404"
     )
 }

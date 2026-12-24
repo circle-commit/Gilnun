@@ -94,6 +94,11 @@ xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/sim_screen_3_traffic_cone.png"
 sleep 3.2
 xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/sim_screen_4_red_signal.png"
 
+# Verify on-demand AI Scene Description card & instant offline scene summary
+xcrun simctl openurl "$SIM_UDID" "gilnun://describe"
+sleep 1.5
+xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/sim_screen_5_ai_scene.png"
+
 LOG_FILE="$OUT_DIR/simulator_console.log"
 xcrun simctl spawn "$SIM_UDID" log show --last 25s --style compact --predicate 'process == "Gilnun"' 2>/dev/null \
     | grep "\[GilnunSim\]" > "$LOG_FILE" || true

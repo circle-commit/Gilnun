@@ -27,7 +27,7 @@ struct OCRFrameAnalysis {
 }
 
 /// A close reading of the text region, made safe to speak.
-struct DetailRead {
+nonisolated struct DetailRead {
     /// Lines in reading order.
     var lines: [String]
     /// Lines Vision saw but could not read.

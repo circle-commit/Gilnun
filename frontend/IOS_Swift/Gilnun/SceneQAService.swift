@@ -4,6 +4,7 @@ import Foundation
 import ImageIO
 import Security
 import UniformTypeIdentifiers
+import Vision
 
 /// Secure Keychain + UserDefaults configuration store for on-demand Gemini scene descriptions.
 ///
@@ -220,12 +221,152 @@ nonisolated enum SceneQAImageEncoder {
     }
 }
 
+/// Instant offline scene & storefront/sign text summarizer so tapping `✨ AI 장면 설명` always works
+/// immediately — even before a Gemini API key is configured or when cellular connectivity drops.
+nonisolated enum OnDeviceSceneSummarizer {
+    static func recognizeSignTexts(
+        in frame: CIImage,
+        context: CIContext = CIContext(options: [.cacheIntermediates: false]),
+        maxLongSide: CGFloat = 1280,
+        maxItems: Int = 3
+    ) -> [String] {
+        let extent = frame.extent
+        guard extent.width > 16, extent.height > 16 else { return [] }
+
+        var working = frame.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+        let longSide = max(extent.width, extent.height)
+        if longSide > maxLongSide {
+            let scale = maxLongSide / longSide
+            working = working.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        }
+
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let cgImage = context.createCGImage(working, from: working.extent.integral, format: .RGBA8, colorSpace: colorSpace) else {
+            return []
+        }
+
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = true
+        if let supported = try? request.supportedRecognitionLanguages() {
+            let preferred = ["ko-KR", "en-US"].filter { supported.contains($0) }
+            if !preferred.isEmpty {
+                request.recognitionLanguages = preferred
+            }
+        }
+
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        guard (try? handler.perform([request])) != nil,
+              let observations = request.results else {
+            return []
+        }
+
+        var seen = Set<String>()
+        var picked: [String] = []
+        for obs in observations {
+            guard let top = obs.topCandidates(1).first, top.confidence >= 0.5 else { continue }
+            let cleaned = SceneQAClient.cleanSpokenKorean(top.string)
+            guard cleaned.count >= 2 else { continue }
+            let key = cleaned.filter { !$0.isWhitespace }.lowercased()
+            guard !key.isEmpty, !seen.contains(key) else { continue }
+            seen.insert(key)
+            picked.append(cleaned)
+            if picked.count >= maxItems {
+                break
+            }
+        }
+        return picked
+    }
+
+    static func summarize(
+        detections: [SceneDetection],
+        signalState: PedestrianSignalVisualState? = nil,
+        dropOff: GroundDropOff? = nil,
+        hasBraille: Bool = false,
+        signTexts: [String] = [],
+        includeSetupTip: Bool = false
+    ) -> String {
+        var sentences: [String] = []
+
+        if let dropOff {
+            sentences.append(String(format: "전방 약 %.1f미터 앞에 %@ 구간이 있어요.", dropOff.distance, dropOff.heroHeadline))
+        }
+
+        if let signalState {
+            switch signalState {
+            case .red:
+                sentences.append("전방 보행 신호등은 빨간불이에요.")
+            case .flashingGreen:
+                sentences.append("전방 보행 신호등 초록불이 깜빡이고 있어요.")
+            case .freshGreen, .midPhaseGreen:
+                sentences.append("전방 보행 신호등은 초록불이에요.")
+            }
+        }
+
+        var seenPairs = Set<String>()
+        var grouped: [HorizontalPosition: [String]] = [:]
+        var uniqueCount = 0
+        for det in detections {
+            guard det.label != "traffic_light" || signalState == nil else { continue }
+            let pairKey = "\(det.position.rawValue):\(det.label)"
+            guard !seenPairs.contains(pairKey) else { continue }
+            seenPairs.insert(pairKey)
+
+            let itemText: String
+            if let meters = det.distanceMeters, meters > 0.2, meters < 12.0 {
+                itemText = String(format: "%@(약 %.1fm)", det.koreanLabel, meters)
+            } else {
+                itemText = det.koreanLabel
+            }
+            grouped[det.position, default: []].append(itemText)
+            uniqueCount += 1
+            if uniqueCount >= 4 {
+                break
+            }
+        }
+
+        var directionPhrases: [String] = []
+        for pos in [HorizontalPosition.center, .left, .right] {
+            if let items = grouped[pos], !items.isEmpty {
+                directionPhrases.append("\(pos.koreanName)에 \(items.joined(separator: ", "))")
+            }
+        }
+
+        if !directionPhrases.isEmpty {
+            sentences.append("\(directionPhrases.joined(separator: " · "))이 감지되었어요.")
+        } else if dropOff == nil && signalState == nil {
+            sentences.append("현재 전방에 감지된 주요 장애물이 없어요.")
+        }
+
+        if hasBraille {
+            sentences.append("바닥에 점자블록이 보여요.")
+        }
+
+        let cleanSigns = signTexts
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .prefix(3)
+        if !cleanSigns.isEmpty {
+            sentences.append("화면에 '\(cleanSigns.joined(separator: ", "))' 글자가 읽혀요.")
+        }
+
+        if includeSetupTip {
+            sentences.append("더 자세한 Gemini AI 장면 설명을 쓰려면 옆의 열쇠 버튼에서 무료 API 키를 연결해 주세요.")
+        }
+
+        return sentences.joined(separator: " ")
+    }
+}
+
 /// Calls either the Gemini Interactions v1 API (`BYOK`) or Gilnun's `/ask-scene` free-quota server.
 nonisolated final class SceneQAClient: Sendable {
     typealias Transport = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
 
     static let defaultModel = "gemini-3.5-flash-lite"
+    static let fallbackModel = "gemini-helium"
+    static let apiRevision = "2026-05-20"
     static let interactionsEndpoint = URL(string: "https://generativelanguage.googleapis.com/v1/interactions")!
+    static let interactionsV1BetaEndpoint = URL(string: "https://generativelanguage.googleapis.com/v1beta/interactions")!
 
     static let systemInstruction = """
     당신은 시각장애인과 저시력 보행자를 돕는 한국어 시각 보조 AI '길눈'입니다. 사용자가 스마트폰 카메라로 비춘 전방 사진을 보고 다음 원칙에 따라 안내하세요:
@@ -347,6 +488,7 @@ nonisolated final class SceneQAClient: Sendable {
         request.timeoutInterval = 18
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(apiRevision, forHTTPHeaderField: "Api-Revision")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         return request
     }
@@ -375,6 +517,14 @@ nonisolated final class SceneQAClient: Sendable {
                 if !texts.isEmpty {
                     latestStepChunks = texts
                 }
+            }
+        }
+        if latestStepChunks.isEmpty, let outputs = root["outputs"] as? [[String: Any]] {
+            latestStepChunks = outputs.compactMap { item -> String? in
+                guard (item["type"] as? String) == "text",
+                      let txt = item["text"] as? String,
+                      !txt.isEmpty else { return nil }
+                return txt
             }
         }
         let cleaned = cleanSpokenKorean(latestStepChunks.joined(separator: " "))
@@ -415,12 +565,28 @@ nonisolated final class SceneQAClient: Sendable {
             detectorHint: detectorHint,
             model: model
         )
-        let data: Data
-        let response: HTTPURLResponse
+        var data: Data
+        var response: HTTPURLResponse
         do {
             (data, response) = try await transport(request)
         } catch {
             throw SceneQAClientError.message("네트워크 연결이 불안정해 AI 장면 설명을 가져오지 못했어요.")
+        }
+
+        // Automatic fallback to `gemini-helium` on `v1beta/interactions` if the requested model/version
+        // is unavailable on a given user API key tier or region.
+        if (response.statusCode == 400 || response.statusCode == 404), model != Self.fallbackModel {
+            if let fallbackReq = try? Self.buildDirectInteractionsRequest(
+                jpegData: jpegData,
+                apiKey: apiKey,
+                question: question,
+                detectorHint: detectorHint,
+                model: Self.fallbackModel,
+                endpoint: Self.interactionsV1BetaEndpoint
+            ),
+               let retry = try? await transport(fallbackReq) {
+                (data, response) = retry
+            }
         }
 
         switch response.statusCode {

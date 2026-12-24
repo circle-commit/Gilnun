@@ -69,6 +69,16 @@ private enum Severity {
     }
 }
 
+// MARK: - Tactile Button Style (instant visual press feedback for low-vision users)
+private struct TactilePillButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
+            .opacity(configuration.isPressed ? 0.78 : 1.0)
+            .animation(.easeOut(duration: 0.10), value: configuration.isPressed)
+    }
+}
+
 // MARK: - Root View
 struct ContentView: View {
     @StateObject private var cam = CameraManager()
@@ -99,50 +109,39 @@ struct ContentView: View {
     }
 
     var body: some View {
-        GeometryReader { geo in
-            let viewportHeight = round(geo.size.height * (mode == .ocr ? 0.25 : 0.46))
-            let panelHeight = max(0, geo.size.height - viewportHeight)
+        // Outer GeometryReader captures real hardware safe-area insets (Dynamic Island & Home
+        // Indicator) before the inner viewport expands edge-to-edge with `.ignoresSafeArea()`.
+        GeometryReader { safeGeo in
+            let safeTop = max(safeGeo.safeAreaInsets.top, 48)
+            let safeBottom = max(safeGeo.safeAreaInsets.bottom, 14)
 
-            VStack(spacing: 0) {
-                // Keep a single persistent CameraPreview instance across Live (46%) and OCR (25%)
-                // modes so AVCaptureSession's single video preview connection is never contested
-                // or dropped during animated mode transitions.
-                cameraViewport(width: geo.size.width, height: viewportHeight)
+            GeometryReader { geo in
+                let viewportHeight = round(geo.size.height * (mode == .ocr ? 0.25 : 0.46))
+                let panelHeight = max(0, geo.size.height - viewportHeight)
 
-                if mode == .ocr {
-                    ocrBottomPanel(
-                        width: geo.size.width,
-                        height: panelHeight,
-                        safeBottom: geo.safeAreaInsets.bottom
-                    )
-                } else {
-                    liveBottomPanel(
-                        width: geo.size.width,
-                        height: panelHeight,
-                        safeBottom: geo.safeAreaInsets.bottom
-                    )
+                VStack(spacing: 0) {
+                    // Keep a single persistent CameraPreview instance across Live (46%) and OCR (25%)
+                    // modes so AVCaptureSession's single video preview connection is never contested
+                    // or dropped during animated mode transitions.
+                    cameraViewport(width: geo.size.width, height: viewportHeight, safeTop: safeTop)
+
+                    if mode == .ocr {
+                        ocrBottomPanel(
+                            width: geo.size.width,
+                            height: panelHeight,
+                            safeBottom: safeBottom
+                        )
+                    } else {
+                        liveBottomPanel(
+                            width: geo.size.width,
+                            height: panelHeight,
+                            safeBottom: safeBottom
+                        )
+                    }
                 }
             }
+            .ignoresSafeArea()
         }
-        .ignoresSafeArea()
-        // Anyone who can't find the mode buttons can switch from anywhere on screen:
-        // double tap without VoiceOver, two-finger double tap (Magic Tap) with VoiceOver.
-        // Holding anywhere for 0.6s triggers on-demand Gemini AI scene description.
-        // In text mode a single tap repeats the last text.
-        .contentShape(Rectangle())
-        .gesture(
-            TapGesture(count: 2).onEnded { toggleMode() }
-                .exclusively(before: TapGesture().onEnded {
-                    if mode == .ocr, !cam.isCameraDenied {
-                        cam.repeatLastText()
-                    }
-                })
-        )
-        .simultaneousGesture(
-            LongPressGesture(minimumDuration: 0.6).onEnded { _ in
-                cam.requestSceneDescription()
-            }
-        )
         .accessibilityAction(.magicTap) { toggleMode() }
         .accessibilityAction(named: "AI 장면 설명 듣기") { cam.requestSceneDescription() }
         .accessibilityAction(named: "AI 장면 설명 설정") { cam.isSceneQASettingsPresented = true }
@@ -158,6 +157,27 @@ struct ContentView: View {
                 applyShortcut(command, isColdStart: false)
             }
         }
+    }
+
+    /// Background gesture surface placed BEHIND interactive buttons so single taps on `Button`s
+    /// (such as `✨ AI 장면 설명` or `🔑`) fire immediately with zero parent-gesture interception.
+    private var backgroundGestureSurface: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) {
+                toggleMode()
+            }
+            .onTapGesture(count: 1) {
+                if mode == .ocr, !cam.isCameraDenied {
+                    cam.repeatLastText()
+                } else if mode == .live, !cam.isCameraDenied {
+                    cam.speakCurrentLiveSummary()
+                }
+            }
+            .onLongPressGesture(minimumDuration: 0.6) {
+                cam.requestSceneDescription()
+            }
+            .accessibilityHidden(true)
     }
 
     private func handleAppear() {
@@ -259,7 +279,7 @@ struct ContentView: View {
 
     // MARK: - Persistent Top Camera Viewport (Live 46% / OCR 25%)
     @ViewBuilder
-    private func cameraViewport(width: CGFloat, height: CGFloat) -> some View {
+    private func cameraViewport(width: CGFloat, height: CGFloat, safeTop: CGFloat) -> some View {
         ZStack {
             Color.black
             cameraFeedView(width: width, height: height)
@@ -278,7 +298,6 @@ struct ContentView: View {
                 )
             } else {
                 VStack(spacing: 0) {
-                    Spacer(minLength: 0)
                     HStack {
                         Text("OCR VIEWFINDER")
                             .font(.system(.caption, design: .monospaced).weight(.black))
@@ -294,48 +313,66 @@ struct ContentView: View {
                             .background(Severity.pureBlack.opacity(0.84), ignoresSafeAreaEdges: [])
                             .foregroundStyle(Color.white)
                     }
+                    .padding(.top, safeTop + 6)
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 12)
+                    Spacer(minLength: 0)
                 }
+                .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
 
-            // Top-right accessible AI Scene QA & Settings pill (always reachable in both modes)
+            // Background tap / double-tap / long-press surface sits BELOW the AI buttons so
+            // button taps never compete with background gestures.
+            backgroundGestureSurface
+
+            // Thumb-reachable 46pt AI Scene QA & Key Settings controls at the bottom-right of
+            // the camera viewport — completely clear of the Dynamic Island & Control Center zone.
             VStack {
-                HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                HStack(spacing: 10) {
                     Spacer()
                     Button {
                         cam.requestSceneDescription()
                     } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "sparkles")
+                        HStack(spacing: 6) {
+                            Image(systemName: cam.isSceneQALoading ? "hourglass" : "sparkles")
+                                .font(.subheadline.weight(.black))
                             Text(cam.isSceneQALoading ? "AI 분석 중…" : "AI 장면 설명")
+                                .font(.subheadline.weight(.black))
                         }
-                        .font(.caption.weight(.black))
                         .foregroundStyle(Severity.pureBlack)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 7)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 46)
                         .background(Severity.acidLime, ignoresSafeAreaEdges: [])
+                        .overlay(
+                            Rectangle()
+                                .strokeBorder(Severity.pureBlack, lineWidth: 2)
+                        )
+                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactilePillButtonStyle())
                     .accessibilityLabel("AI 장면 설명 듣기")
-                    .accessibilityHint("현재 앞 장면을 Gemini AI로 분석해 설명해 줍니다. 화면 어디든 길게 눌러도 실행돼요.")
+                    .accessibilityHint("현재 앞 장면과 표지판 글자를 분석해 음성으로 설명해 줍니다. 화면 어디든 길게 눌러도 실행돼요.")
 
                     Button {
                         cam.isSceneQASettingsPresented = true
                     } label: {
                         Image(systemName: "key.fill")
-                            .font(.caption.weight(.black))
-                            .foregroundStyle(Color.white)
-                            .frame(width: 32, height: 30)
-                            .background(Severity.pureBlack.opacity(0.86), ignoresSafeAreaEdges: [])
+                            .font(.subheadline.weight(.black))
+                            .foregroundStyle(cam.isSceneQASetupRecommended ? Severity.acidLime : Color.white)
+                            .frame(width: 46, height: 46)
+                            .background(Severity.pureBlack.opacity(0.92), ignoresSafeAreaEdges: [])
+                            .overlay(
+                                Rectangle()
+                                    .strokeBorder(Severity.acidLime.opacity(cam.isSceneQASetupRecommended ? 0.9 : 0.35), lineWidth: 2)
+                            )
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactilePillButtonStyle())
                     .accessibilityLabel("AI 장면 설명 설정 (\(cam.sceneQAConnectionBadge))")
                 }
-                .padding(.top, 56)
-                .padding(.horizontal, 16)
-                Spacer(minLength: 0)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 12)
             }
         }
         .frame(width: width, height: height)
@@ -381,58 +418,67 @@ struct ContentView: View {
             }
 
             // 2. Massive Hero Typography Zone (+ Drop-Off / Pedestrian signal pill & Settings button)
-            VStack(alignment: .leading, spacing: 10) {
-                Spacer(minLength: 4)
+            ZStack {
+                backgroundGestureSurface
 
-                if let dropOff = cam.activeDropOff, !cam.isCameraDenied, cam.cameraStopMessage == nil {
-                    Text(dropOff.badgeText)
-                        .font(.subheadline.weight(.black))
-                        .tracking(0.4)
-                        .foregroundStyle(effectiveSurface)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(effectiveInk, ignoresSafeAreaEdges: [])
-                        .accessibilityLabel("전방 지면 경고: \(dropOff.heroHeadline)")
-                } else if let signal = cam.pedestrianSignal, !cam.isCameraDenied, cam.cameraStopMessage == nil {
-                    Text(signal.state.badgeText)
-                        .font(.subheadline.weight(.black))
-                        .tracking(0.4)
-                        .foregroundStyle(effectiveSurface)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(effectiveInk, ignoresSafeAreaEdges: [])
-                        .accessibilityLabel("보행 신호 상태: \(signal.state.heroHeadline)")
+                VStack(alignment: .leading, spacing: 10) {
+                    Spacer(minLength: 4)
+
+                    if let dropOff = cam.activeDropOff, !cam.isCameraDenied, cam.cameraStopMessage == nil {
+                        Text(dropOff.badgeText)
+                            .font(.subheadline.weight(.black))
+                            .tracking(0.4)
+                            .foregroundStyle(effectiveSurface)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(effectiveInk, ignoresSafeAreaEdges: [])
+                            .allowsHitTesting(false)
+                            .accessibilityLabel("전방 지면 경고: \(dropOff.heroHeadline)")
+                    } else if let signal = cam.pedestrianSignal, !cam.isCameraDenied, cam.cameraStopMessage == nil {
+                        Text(signal.state.badgeText)
+                            .font(.subheadline.weight(.black))
+                            .tracking(0.4)
+                            .foregroundStyle(effectiveSurface)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(effectiveInk, ignoresSafeAreaEdges: [])
+                            .allowsHitTesting(false)
+                            .accessibilityLabel("보행 신호 상태: \(signal.state.heroHeadline)")
+                    }
+
+                    Text(copy.giant)
+                        .font(.system(size: 44, weight: .black))
+                        .foregroundStyle(effectiveInk)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.62)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .allowsHitTesting(false)
+
+                    if !copy.sub.isEmpty {
+                        Text(copy.sub)
+                            .font(.title3.weight(.heavy))
+                            .foregroundStyle(effectiveInk.opacity(0.90))
+                            .lineLimit(3)
+                            .minimumScaleFactor(0.75)
+                            .allowsHitTesting(false)
+                    }
+
+                    if cam.isSceneQALoading || cam.latestSceneQAAnswer != nil {
+                        sceneQAResultCard
+                            .padding(.top, 4)
+                    }
+
+                    if cam.isCameraDenied, !cam.isCameraRestricted {
+                        settingsButton(ink: Severity.pureBlack, fill: .white)
+                            .padding(.top, 6)
+                    }
+
+                    Spacer(minLength: 4)
                 }
-
-                Text(copy.giant)
-                    .font(.system(size: 44, weight: .black))
-                    .foregroundStyle(effectiveInk)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.62)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                if !copy.sub.isEmpty {
-                    Text(copy.sub)
-                        .font(.title3.weight(.heavy))
-                        .foregroundStyle(effectiveInk.opacity(0.90))
-                        .lineLimit(3)
-                        .minimumScaleFactor(0.75)
-                }
-
-                if cam.isSceneQALoading || cam.latestSceneQAAnswer != nil {
-                    sceneQAResultCard
-                        .padding(.top, 4)
-                }
-
-                if cam.isCameraDenied, !cam.isCameraRestricted {
-                    settingsButton(ink: Severity.pureBlack, fill: .white)
-                        .padding(.top, 6)
-                }
-
-                Spacer(minLength: 4)
+                .padding(.horizontal, 20)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 20)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .transaction { $0.animation = nil }
             .accessibilityElement(children: .contain)
 
@@ -478,6 +524,18 @@ struct ContentView: View {
                             .font(.system(size: hasText ? 34 : 28, weight: .black))
                             .foregroundStyle(Severity.pureBlack)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                            .onTapGesture(count: 2) {
+                                toggleMode()
+                            }
+                            .onTapGesture(count: 1) {
+                                if !cam.isCameraDenied {
+                                    cam.repeatLastText()
+                                }
+                            }
+                            .onLongPressGesture(minimumDuration: 0.6) {
+                                cam.requestSceneDescription()
+                            }
 
                         if cam.isSceneQALoading || cam.latestSceneQAAnswer != nil {
                             sceneQAResultCard
@@ -618,22 +676,24 @@ struct ContentView: View {
                         cam.repeatSceneDescription()
                     } label: {
                         Image(systemName: "speaker.wave.2.fill")
-                            .font(.caption.weight(.black))
+                            .font(.subheadline.weight(.black))
                             .foregroundStyle(Severity.acidLime)
-                            .padding(6)
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactilePillButtonStyle())
                     .accessibilityLabel("AI 장면 설명 다시 듣기")
 
                     Button {
                         cam.dismissSceneDescription()
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.caption.weight(.black))
-                            .foregroundStyle(Color.white.opacity(0.8))
-                            .padding(6)
+                            .font(.subheadline.weight(.black))
+                            .foregroundStyle(Color.white.opacity(0.85))
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactilePillButtonStyle())
                     .accessibilityLabel("AI 장면 설명 닫기")
                 }
             }
@@ -641,8 +701,29 @@ struct ContentView: View {
             Text(cam.isSceneQALoading ? "잠시만 기다려 주세요…" : (cam.latestSceneQAAnswer ?? ""))
                 .font(.subheadline.weight(.bold))
                 .foregroundStyle(Color.white)
-                .lineLimit(4)
+                .lineLimit(5)
                 .minimumScaleFactor(0.8)
+
+            if !cam.isSceneQALoading, cam.isSceneQASetupRecommended {
+                Button {
+                    cam.isSceneQASettingsPresented = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "key.fill")
+                        Text("더 자세한 Gemini AI 무료 키 연결하기")
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                    }
+                    .font(.caption.weight(.black))
+                    .foregroundStyle(Severity.pureBlack)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .background(Severity.acidLime, ignoresSafeAreaEdges: [])
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(TactilePillButtonStyle())
+                .padding(.top, 2)
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
