@@ -88,35 +88,36 @@ func runSpatialAudioAndHapticTests() {
         "scene sentences: signal prepend + braille append stay synchronized with voiceGuide"
     )
 
-    // 5. LiveHazardHapticPolicy: cooldowns, quiet frames, and urgent stopDanger escalation
+    // 5. LiveHazardHapticPolicy: follows the walking decision's tone, with cooldowns and stop escalation
     var haptics = LiveHazardHapticPolicy(stopDangerCooldown: 2.5, cautionCooldown: 4.0)
-    let quietFrame = LiveSceneResult.empty
-    expect(haptics.evaluate(result: quietFrame, signalAnnouncement: nil, now: 1.0) == nil, "haptics: silent frame triggers nothing")
+    let bypassDecision = GuidanceDecision(action: .bypassRight, reason: .hazard, subject: "바리케이드")
+    let stopDecision = GuidanceDecision(action: .stop, reason: .closeObstacle, subject: "기둥", distance: 0.8)
+    expect(haptics.evaluate(decision: .clear, isNewAlert: true, now: 1.0) == nil, "haptics: clear path never vibrates")
+    expect(haptics.evaluate(decision: bypassDecision, isNewAlert: false, now: 1.5) == nil, "haptics: no new alert, no vibration")
 
-    let highWarning = LiveSceneResult(voiceGuide: "앞에 바리케이드가 있어요.", voiceUrgency: .high, detections: [])
-    expect(haptics.evaluate(result: highWarning, signalAnnouncement: nil, now: 2.0) == .caution, "haptics: high warning triggers caution tap")
-    expect(haptics.evaluate(result: highWarning, signalAnnouncement: nil, now: 3.5) == nil, "haptics: caution respects 4.0s cooldown")
+    expect(haptics.evaluate(decision: bypassDecision, isNewAlert: true, now: 2.0) == .caution, "haptics: caution decision triggers caution tap")
+    expect(haptics.evaluate(decision: bypassDecision, isNewAlert: true, now: 3.5) == nil, "haptics: caution respects 4.0s cooldown")
 
-    // Immediate escalation: < 1.0m stop warning 0.4s after caution MUST break through caution cooldown!
-    var stopWarning = LiveSceneResult(voiceGuide: "멈춰 주세요. 바로 앞에 장애물이 있어요.", voiceUrgency: .critical, detections: [])
-    stopWarning.isStopWarning = true
+    // Immediate escalation: a stop decision 0.4s after a caution tap MUST break through the caution cooldown!
     expect(
-        haptics.evaluate(result: stopWarning, signalAnnouncement: nil, now: 2.4) == .stopDanger,
-        "haptics: <1m stopDanger escalates immediately despite recent caution tap"
+        haptics.evaluate(decision: stopDecision, isNewAlert: true, now: 2.4) == .stopDanger,
+        "haptics: stop decision escalates immediately despite recent caution tap"
     )
     expect(
-        haptics.evaluate(result: stopWarning, signalAnnouncement: nil, now: 3.5) == nil,
+        haptics.evaluate(decision: stopDecision, isNewAlert: true, now: 3.5) == nil,
         "haptics: stopDanger respects its own 2.5s cooldown"
     )
     expect(
-        haptics.evaluate(result: stopWarning, signalAnnouncement: nil, now: 5.0) == .stopDanger,
+        haptics.evaluate(decision: stopDecision, isNewAlert: true, now: 5.0) == .stopDanger,
         "haptics: stopDanger fires again once 2.5s cooldown elapses"
     )
 
-    // Red crosswalk announcement triggers stopDanger; freshGreen triggers caution
+    // Red crosswalk wait is a stop tone; fresh green is a go tone (gentle caution tap); uncertain green is caution.
     haptics.reset()
-    let redAnn = SignalAnnouncement(message: "보행 신호가 빨간불이에요. 기다려 주세요.", state: .red)
-    expect(haptics.evaluate(result: highWarning, signalAnnouncement: redAnn, now: 10.0) == .stopDanger, "haptics: red crosswalk triggers stopDanger")
-    let greenAnn = SignalAnnouncement(message: "보행 신호가 초록불로 바뀌었어요.", state: .freshGreen)
-    expect(haptics.evaluate(result: highWarning, signalAnnouncement: greenAnn, now: 15.0) == .caution, "haptics: fresh green crosswalk triggers caution")
+    let redWait = GuidanceDecision(action: .waitSignal, reason: .redSignal)
+    expect(haptics.evaluate(decision: redWait, isNewAlert: true, now: 10.0) == .stopDanger, "haptics: red crosswalk triggers stopDanger")
+    let freshGreen = GuidanceDecision(action: .crossWithCare, reason: .freshGreen)
+    expect(haptics.evaluate(decision: freshGreen, isNewAlert: true, now: 15.0) == .caution, "haptics: fresh green crosswalk triggers caution tap")
+    let uncertainGreen = GuidanceDecision(action: .waitSignal, reason: .uncertainGreen)
+    expect(uncertainGreen.tone == .caution, "haptics: green of unknown age is a caution, not a stop")
 }

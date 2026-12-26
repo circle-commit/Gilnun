@@ -61,7 +61,13 @@ final class OCRFrameAnalyzer {
     private var previousLumaSample: [Double]?
     private var isAnalyzing = false
     private var lastAnalysisDate: Date = .distantPast
-    private let minimumFrameInterval: TimeInterval = 0.16
+    private var minimumFrameInterval: TimeInterval = 0.16
+
+    func setMinimumFrameInterval(_ interval: TimeInterval) {
+        stateLock.withLock {
+            minimumFrameInterval = max(0.10, interval)
+        }
+    }
     /// Same cutoff the backend used for PaddleOCR (`OCR_MIN_CONFIDENCE`).
     private let minimumReadableConfidence: Float = 0.5
     /// Lines between this and `minimumReadableConfidence` are text Vision saw but could not read;

@@ -161,41 +161,34 @@ nonisolated struct LiveHazardHapticPolicy {
         lastCautionAt = -.infinity
     }
 
-    /// Evaluates the current live frame and returns a haptic alert to play, or `nil` when quiet/cooling down.
+    /// Picks the vibration for the current walking decision, or `nil` when quiet / cooling down.
+    ///
+    /// The pattern strength follows `decision.tone` (the same value that colors the screen), so the
+    /// hand never feels a caution tap while the screen shows a stop, or the reverse.
+    /// - Parameter isNewAlert: something worth feeling happened this frame: a spoken warning of
+    ///   high urgency or more, a crosswalk signal announcement, or the decision escalating.
     mutating func evaluate(
-        result: LiveSceneResult,
-        signalAnnouncement: SignalAnnouncement?,
+        decision: GuidanceDecision,
+        isNewAlert: Bool,
         now: TimeInterval
     ) -> LiveHazardHaptic? {
-        let hasSpokenAlert = !result.voiceGuide.isEmpty
-        let isUrgentDropOff = hasSpokenAlert
-            && (result.groundDropOff.map { $0.distance < 1.2 || ($0.kind == .stairsDown && $0.distance < 1.8) } ?? false)
-            && (result.voiceGuide.contains("계단") || result.voiceGuide.contains("단차"))
-        let isUrgentCollision = result.isStopWarning
-            || isUrgentDropOff
-            || (hasSpokenAlert && result.voiceUrgency == .critical && (result.isInLineApproach || result.withoutCrossing != nil))
-        let isRedOrFlashingSignalAlert = signalAnnouncement.map {
-            $0.state == .red || $0.state == .flashingGreen
-        } ?? false
+        guard isNewAlert else { return nil }
 
-        if isUrgentCollision || isRedOrFlashingSignalAlert {
+        switch decision.tone {
+        case .stop:
             guard now - lastStopDangerAt >= stopDangerCooldown else { return nil }
             lastStopDangerAt = now
             lastCautionAt = now
             return .stopDanger
-        }
-
-        let isHighSpokenGuidance = hasSpokenAlert && result.voiceUrgency >= .high
-        let isGreenSignalChange = signalAnnouncement != nil
-        if isHighSpokenGuidance || isGreenSignalChange {
+        case .caution, .go:
             guard now - lastCautionAt >= cautionCooldown,
                   now - lastStopDangerAt >= stopDangerCooldown else {
                 return nil
             }
             lastCautionAt = now
             return .caution
+        case .calm:
+            return nil
         }
-
-        return nil
     }
 }

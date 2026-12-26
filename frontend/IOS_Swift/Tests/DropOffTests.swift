@@ -222,8 +222,13 @@ private func runDropOffAnalyzerAndHapticTests() {
             && f2.voiceUrgency == .critical,
         "analyzer drop-off: frame 2 speaks critical stop warning, got '\(f2.voiceGuide)'"
     )
+    let f2Decision = GuidanceDecisionResolver.resolve(GuidanceDecisionInput(result: f2, signal: nil))
     expect(
-        haptics.evaluate(result: f2, signalAnnouncement: nil, now: 20.2) == .stopDanger,
+        f2Decision.action == .stop && f2Decision.reason == .dropOff && GuidanceDecisionCopy.badge(for: f2Decision) == "내리막 계단",
+        "analyzer drop-off: decision is a stairs stop, got \(f2Decision)"
+    )
+    expect(
+        haptics.evaluate(decision: f2Decision, isNewAlert: true, now: 20.2) == .stopDanger,
         "analyzer drop-off: triggers urgent triple-burst stopDanger haptic"
     )
 

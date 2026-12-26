@@ -530,11 +530,14 @@ nonisolated final class GenerativeGuidanceNarrator: @unchecked Sendable {
     }
 
     /// Attempts to generate a fresh LLM sentence within a strict real-time walking deadline,
-    /// validating spatial grounding and falling back immediately to `fallback` on timeout.
-    func generateAsync(_ context: NarrationContext, fallback: String) async -> String {
+    /// validating spatial grounding and decision alignment, and falling back immediately on timeout.
+    func generateAsync(_ context: NarrationContext, decision: GuidanceDecision? = nil, fallback: String) async -> String {
         guard !context.isStopUrgent else { return fallback }
+        if let decision, !decision.allowsGenerativeRephrase {
+            return fallback
+        }
         let history = nlg.recentHistory(limit: 4)
-        let prompt = Self.buildPrompt(context: context, recentHistory: history)
+        let prompt = Self.buildPrompt(context: context, decision: decision, recentHistory: history)
 
         // Tier 1: On-Device Apple Intelligence FoundationModels (`<= 420 ms` deadline)
         #if canImport(FoundationModels)
@@ -544,7 +547,8 @@ nonisolated final class GenerativeGuidanceNarrator: @unchecked Sendable {
             if let candidate = await Self.withDeadline(milliseconds: 420, operation: {
                 await actor.generate(prompt: prompt)
             }),
-               let valid = ContextualKoreanNLG.validateLLMOutput(candidate, context: context, recentHistory: history) {
+               let valid = ContextualKoreanNLG.validateLLMOutput(candidate, context: context, recentHistory: history),
+               decision.map({ !GuidanceDecisionCopy.conflicts(valid, with: $0) }) ?? true {
                 nlg.recordSpoken(valid)
                 return valid
             }
@@ -562,7 +566,8 @@ nonisolated final class GenerativeGuidanceNarrator: @unchecked Sendable {
             if let candidate = await Self.withDeadline(milliseconds: 520, operation: {
                 await Self.callFastGeminiTextRephrase(prompt: prompt, apiKey: apiKey)
             }),
-               let valid = ContextualKoreanNLG.validateLLMOutput(candidate, context: context, recentHistory: history) {
+               let valid = ContextualKoreanNLG.validateLLMOutput(candidate, context: context, recentHistory: history),
+               decision.map({ !GuidanceDecisionCopy.conflicts(valid, with: $0) }) ?? true {
                 nlg.recordSpoken(valid)
                 return valid
             }
@@ -571,13 +576,20 @@ nonisolated final class GenerativeGuidanceNarrator: @unchecked Sendable {
         return fallback
     }
 
-    static func buildPrompt(context: NarrationContext, recentHistory: [String]) -> String {
+    static func buildPrompt(
+        context: NarrationContext,
+        decision: GuidanceDecision? = nil,
+        recentHistory: [String]
+    ) -> String {
         var lines: [String] = []
         let distText = context.distanceMeters.map { String(format: "약 %.1fm", $0) } ?? "근접"
         let motionText = (context.isApproaching && !context.isFixedObject) ? "다가오는 중" : "정지/고정"
         lines.append("핵심 감지: \(context.position.koreanName) \(distText) \(context.primaryNoun) (\(motionText))")
         if let sec = context.secondaryNoun, let secPos = context.secondaryPosition {
             lines.append("주변 동반 물체: \(secPos.koreanName) \(sec)")
+        }
+        if let decision {
+            lines.append("결정된 보행 판단(반드시 일치시킬 것): \(GuidanceDecisionCopy.headline(for: decision))")
         }
         if let corridor = context.corridor {
             switch corridor.safeBypass {

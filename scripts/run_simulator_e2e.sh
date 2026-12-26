@@ -111,6 +111,28 @@ if ! grep -q "\[GilnunSim\] GUIDE" "$LOG_FILE"; then
     exit 1
 fi
 
+echo ""
+echo "--- Verifying Voice Urgency <-> GuidanceDecision Screen Tone Invariants ---"
+grep "\[GilnunSim\] DECISION" "$LOG_FILE" || true
+"$PYTHON" - "$LOG_FILE" << 'PYEOF'
+import re, sys
+log_text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+rows = re.findall(r"\[GilnunSim\] DECISION action=(\S+) reason=(\S+) tone=(\d+) urgency=(\S+) stopWarning=(\d+)", log_text)
+if not rows:
+    print("[FAIL] Expected [GilnunSim] DECISION entries in simulator_console.log", file=sys.stderr)
+    sys.exit(1)
+for action, reason, tone_s, urgency, stop_s in rows:
+    tone = int(tone_s)
+    stop_w = int(stop_s)
+    if stop_w == 1 and tone < 3:
+        print(f"[FAIL] stopWarning=1 rendered non-stop tone={tone} ({action}/{reason})", file=sys.stderr)
+        sys.exit(1)
+    if urgency in ("high", "critical") and tone == 0:
+        print(f"[FAIL] urgent speech ({urgency}) rendered calm tone=0 ({action}/{reason})", file=sys.stderr)
+        sys.exit(1)
+print(f"[OK] Verified {len(rows)} live DECISION frames with 0 voice/screen mismatches.")
+PYEOF
+
 xcrun simctl terminate "$SIM_UDID" com.minhui.Gilnun 2>/dev/null || true
 
 echo ""

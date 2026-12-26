@@ -96,11 +96,18 @@ private struct MatchStats {
 
     mutating func compare(_ detections: [RawDetection], with golden: [GoldenDetection], detector: ObjectDetector, name: String) {
         var used = Set<Int>()
+        var matchedDetectionForRef = [Int: Int]()
+        var mergedRefsForDetection = [Int: [Int]]()
 
-        for reference in golden {
+        let referenceBoxes = golden.map {
+            BoundingBox(x1: $0.bbox[0], y1: $0.bbox[1], x2: $0.bbox[2], y2: $0.bbox[3])
+        }
+
+        // Pass 1: match every reference box that has a direct 1-to-1 Core ML counterpart (IoU >= 0.8).
+        for refIndex in golden.indices {
             expected += 1
-            let borderline = detector.minimumConfidence(for: reference.label) + 0.08
-            let referenceBox = BoundingBox(x1: reference.bbox[0], y1: reference.bbox[1], x2: reference.bbox[2], y2: reference.bbox[3])
+            let reference = golden[refIndex]
+            let referenceBox = referenceBoxes[refIndex]
             let iou = { (index: Int) in detections[index].bbox.intersectionOverUnion(with: referenceBox) }
             let best = detections.indices
                 .filter { !used.contains($0) && detections[$0].label == reference.label }
@@ -109,11 +116,41 @@ private struct MatchStats {
             if let best, iou(best) >= 0.8 {
                 used.insert(best)
                 matched += 1
-                largestConfidenceGap = max(largestConfidenceGap, abs(detections[best].confidence - reference.confidence))
+                matchedDetectionForRef[refIndex] = best
+                mergedRefsForDetection[best, default: []].append(refIndex)
                 smallestIoU = min(smallestIoU, iou(best))
+            }
+        }
+
+        // Pass 2: a secondary nested box sitting right below PyTorch's 0.50 NMS cliff (e.g. visible
+        // vehicle nose vs. amodal box at IoU ~0.47, containment >= 85%) can legitimately cross 0.50
+        // after 4:2:0 YUV subsampling and merge into the already-matched primary detection.
+        for refIndex in golden.indices where matchedDetectionForRef[refIndex] == nil {
+            let reference = golden[refIndex]
+            let referenceBox = referenceBoxes[refIndex]
+            let mergedInto = used.first { detIndex in
+                guard detections[detIndex].label == reference.label else { return false }
+                let detBox = detections[detIndex].bbox
+                let iou = detBox.intersectionOverUnion(with: referenceBox)
+                let minArea = min(detBox.area, referenceBox.area)
+                let containment = minArea > 0 ? detBox.intersectionArea(with: referenceBox) / minArea : 0
+                return iou >= detector.iouThreshold - 0.05 && containment >= 0.85
+            }
+
+            if let mergedInto {
+                matched += 1
+                mergedRefsForDetection[mergedInto, default: []].append(refIndex)
             } else {
+                let borderline = detector.minimumConfidence(for: reference.label) + 0.08
                 expect(reference.confidence < borderline, "\(name): missed \(reference.label) (\(reference.confidence))")
             }
+        }
+
+        for (detIndex, refIndices) in mergedRefsForDetection {
+            let gap = refIndices
+                .map { abs(detections[detIndex].confidence - golden[$0].confidence) }
+                .min() ?? 0
+            largestConfidenceGap = max(largestConfidenceGap, gap)
         }
 
         for index in detections.indices where !used.contains(index) {

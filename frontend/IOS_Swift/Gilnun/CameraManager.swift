@@ -34,6 +34,10 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     @Published var activeDropOff: GroundDropOff?
     /// Dense monocular/fused depth safe bypass corridor & unclassified wall/door/dark obstacle.
     @Published var activeCorridorProfile: DepthCorridorProfile?
+    /// Structured walking decision (stop / wait / bypass / slow down / cross / proceed) for the screen.
+    @Published var liveDecision: GuidanceDecision = .starting
+    /// Current thermal & battery adaptation stage (`.full`, `.warm`, `.conserve`, `.critical`).
+    @Published var performanceLevel: PerformanceLevel = .full
     @Published var activeBypassDirection: BypassDirection = .straight
     @Published var activeUnclassifiedBarrier: UnclassifiedBarrier?
     /// True once live frames are actually being analyzed (false while the camera starts).
@@ -123,6 +127,8 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     private let sceneQAImageContext = CIContext(options: [.cacheIntermediates: false])
     private let latestUprightFrameStorage = Locked<CIImage?>(nil)
     private let latestLiveDetectionsStorage = Locked<[SceneDetection]>([])
+    private let performanceBudgetStorage = Locked<PerformanceBudget>(PerformanceLevel.full.budget)
+    private var performanceGovernor = PerformanceGovernor()
     private let modeStorage = Locked<ProcessingMode>(.liveAnalyzing)
     private nonisolated var currentMode: ProcessingMode {
         get { modeStorage.value }
@@ -150,9 +156,12 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     private var liveFrameCounter: Int = 0
     private var brailleSegmenter: BrailleBlockSegmenter?
     private var brailleSegmenterFailed = false
+    private var latestBrailleMask: BrailleMask = .empty
     private let brailleTracker = BrailleBlockTracker()
     private let signalTracker = PedestrianSignalTracker()
     private var hazardHapticPolicy = LiveHazardHapticPolicy()
+    /// The one walking decision per frame that colors the screen and picks the vibration. Video queue only.
+    private var decisionStabilizer = GuidanceDecisionStabilizer()
     private var lastSignalRect: CGRect?
     private var lastSignalSeenAt: TimeInterval = -.infinity
     private var lastLiveAnalysisTime: TimeInterval = 0
@@ -185,6 +194,8 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
 
     override init() {
         super.init()
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        refreshPerformanceBudget(now: Self.uptime, speakNotice: false)
         observeSessionAndApp()
         checkPermissions()
     }
@@ -227,8 +238,10 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             self.sceneAnalyzer.reset()
             self.traceRecorder?.note("reset", "")
             self.brailleTracker.reset()
+            self.latestBrailleMask = .empty
             self.signalTracker.reset()
             self.hazardHapticPolicy.reset()
+            self.decisionStabilizer.reset()
             self.latestMonocularField = nil
             self.monocularScaleEMA = 1.10
             self.liveFrameCounter = 0
@@ -251,6 +264,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             pedestrianSignal = nil
             activeDropOff = nil
             activeCorridorProfile = nil
+            liveDecision = .starting
             activeBypassDirection = .straight
             activeUnclassifiedBarrier = nil
             hapticManager.stopRepeatingPulses()
@@ -536,7 +550,49 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.returnedToForeground() }
             },
+            center.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshPerformanceBudget(now: Self.uptime) }
+            },
+            center.addObserver(forName: Notification.Name.NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshPerformanceBudget(now: Self.uptime) }
+            },
+            center.addObserver(forName: UIDevice.batteryLevelDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshPerformanceBudget(now: Self.uptime) }
+            },
+            center.addObserver(forName: UIDevice.batteryStateDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshPerformanceBudget(now: Self.uptime) }
+            },
         ]
+    }
+
+    private func refreshPerformanceBudget(now: TimeInterval, speakNotice: Bool = true) {
+        let info = ProcessInfo.processInfo
+        let device = UIDevice.current
+        let batteryState = device.batteryState
+        let signals = PerformanceSignals(
+            thermalState: info.thermalState,
+            isLowPowerMode: info.isLowPowerModeEnabled,
+            batteryLevel: device.batteryLevel,
+            isCharging: batteryState == .charging || batteryState == .full
+        )
+        let evaluation = performanceGovernor.update(signals: signals, now: now)
+        let budget = evaluation.budget
+        if performanceBudgetStorage.value != budget {
+            performanceBudgetStorage.value = budget
+            frameAnalyzer.setMinimumFrameInterval(budget.ocrMinimumInterval)
+            if !budget.allowAutoTorch {
+                setTorch(.off)
+            }
+        }
+        if performanceLevel != budget.level {
+            performanceLevel = budget.level
+        }
+        if speakNotice,
+           let notice = evaluation.spokenNotice,
+           !isCameraDenied,
+           cameraStopMessage == nil {
+            speechManager.speakNotice(notice, priority: SpeechPriority(urgency: .medium))
+        }
     }
 
     private func startWatchdogTimer() {
@@ -549,9 +605,10 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         watchdogTimer = timer
     }
 
-    /// Twice a second: says so when camera frames stop, and when they come back.
+    /// Twice a second: says so when camera frames stop, when they come back, and updates thermal/battery pacing.
     private func checkFrames() {
         let now = Self.uptime
+        refreshPerformanceBudget(now: now)
         let reading = frameClock.read(now: now)
         if let frameAt = reading.lastFrameAt, frameAt > lastWatchedFrameAt {
             lastWatchedFrameAt = frameAt
@@ -604,6 +661,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         pedestrianSignal = nil
         activeDropOff = nil
         activeCorridorProfile = nil
+        liveDecision = .starting
         if currentMode == .textDescription {
             liveOCRStatus = .unavailable
         }
@@ -614,8 +672,10 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             self.sceneAnalyzer.reset()
             self.traceRecorder?.note("reset", "")
             self.brailleTracker.reset()
+            self.latestBrailleMask = .empty
             self.signalTracker.reset()
             self.hazardHapticPolicy.reset()
+            self.decisionStabilizer.reset()
             self.lastSignalRect = nil
             self.lastSignalSeenAt = -.infinity
         }
@@ -688,6 +748,8 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             self.sceneAnalyzer.reset()
             self.traceRecorder?.note("reset", "")
             self.brailleTracker.reset()
+            self.latestBrailleMask = .empty
+            self.decisionStabilizer.reset()
         }
         restartSessionIfStopped()
     }
@@ -797,7 +859,8 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             }
         }
         let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastLiveAnalysisTime >= liveAnalysisInterval else { return }
+        let budget = performanceBudgetStorage.value
+        guard now - lastLiveAnalysisTime >= budget.liveAnalysisInterval else { return }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         lastLiveAnalysisTime = now
 
@@ -825,14 +888,18 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             print("LiDAR first depth frame: \(rawLiDAR.width)x\(rawLiDAR.height), screen center \(centerDistance), intrinsics from \(source): \(String(describing: rawLiDAR.intrinsics)), gravity \(String(describing: gravity))")
         }
 
-        // Run ANE Monocular Depth (`Depth Anything V2 Small`) at 2.5 Hz (every 2nd live frame),
-        // caching the dense disparity field across intermediate frames so ANE duty cycle stays <10%.
+        // Scale ANE Monocular Depth (`Depth Anything V2 Small`) according to `PerformanceGovernor`
+        // (2.5 Hz normal -> ~1.33 Hz warm -> off under serious heat / Low Power Mode / critical heat).
         liveFrameCounter &+= 1
-        if latestMonocularField == nil || liveFrameCounter % 2 == 1 {
-            if let mono = loadMonocularDepthIfNeeded(),
-               let estimated = try? mono.estimate(in: frame) {
-                latestMonocularField = estimated
+        if let depthStride = budget.monocularDepthStride {
+            if latestMonocularField == nil || (liveFrameCounter - 1) % depthStride == 0 {
+                if let mono = loadMonocularDepthIfNeeded(),
+                   let estimated = try? mono.estimate(in: frame) {
+                    latestMonocularField = estimated
+                }
             }
+        } else {
+            latestMonocularField = nil
         }
 
         let effectiveDepth: DepthMap?
@@ -900,17 +967,41 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             return ActivePedestrianSignal(state: visual, rect: rect)
         }()
 
-        // Supplementary: a failed frame just leaves the highlight empty.
-        let brailleMask = (try? loadBrailleSegmenterIfNeeded()?.segment(in: frame)) ?? .empty
+        // Supplementary braille segmentation: paced by `PerformanceGovernor` (every frame -> 2nd -> 3rd -> off).
+        let brailleMask: BrailleMask
+        var ranBrailleThisFrame = false
+        if let brailleStride = budget.brailleStride {
+            if (liveFrameCounter - 1) % brailleStride == 0 {
+                latestBrailleMask = (try? loadBrailleSegmenterIfNeeded()?.segment(in: frame)) ?? .empty
+                ranBrailleThisFrame = true
+            }
+            brailleMask = latestBrailleMask
+        } else {
+            if latestBrailleMask != .empty {
+                latestBrailleMask = .empty
+                brailleTracker.reset()
+            }
+            brailleMask = .empty
+        }
         // Urgent warnings go first; the braille sentence waits for a calmer frame.
         let canSpeakBraille = result.voiceGuide.isEmpty || result.voiceUrgency < .high
         var brailleCommit: BrailleBlockTracker.Commit?
-        if let message = brailleTracker.update(brailleMask, now: now, canSpeak: canSpeakBraille) {
+        if ranBrailleThisFrame,
+           let message = brailleTracker.update(brailleMask, now: now, canSpeak: canSpeakBraille) {
             let braillePan = BrailleBlockTracker.position(of: brailleMask).map(SpatialAudio.pan(for:)) ?? 0
             result.appendSupplementarySentence(message, pan: braillePan)
             brailleCommit = brailleTracker.lastCommit
         }
-        let hazardHaptic = hazardHapticPolicy.evaluate(result: result, signalAnnouncement: signalNews, now: now)
+        let rawDecision = GuidanceDecisionResolver.resolve(
+            GuidanceDecisionInput(result: result, signal: activeSignal?.state)
+        )
+        let previousTone = decisionStabilizer.current.tone
+        let decision = decisionStabilizer.update(rawDecision, now: now)
+        let escalated = decision.tone > previousTone && decision.tone >= .caution
+        let isNewAlert = (!result.voiceGuide.isEmpty && result.voiceUrgency >= .high)
+            || signalNews != nil
+            || escalated
+        let hazardHaptic = hazardHapticPolicy.evaluate(decision: decision, isNewAlert: isNewAlert, now: now)
         if let traceRecorder {
             traceRecorder.frame(
                 now: now, capturedAt: capturedAt, frameSize: frameSize, detections: detections,
@@ -927,6 +1018,8 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             activeSignal: activeSignal,
             signalCommit: signalCommit,
             hazardHaptic: hazardHaptic,
+            decision: decision,
+            allowLiveLLM: budget.allowLiveLLM,
             frameSize: frameSize,
             now: now,
             capturedAt: capturedAt
@@ -995,6 +1088,8 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         activeSignal: ActivePedestrianSignal?,
         signalCommit: PedestrianSignalTracker.Commit?,
         hazardHaptic: LiveHazardHaptic?,
+        decision: GuidanceDecision,
+        allowLiveLLM: Bool,
         frameSize: CGSize,
         now: TimeInterval,
         capturedAt: TimeInterval
@@ -1124,6 +1219,9 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             if self.activeUnclassifiedBarrier != nextBarrier {
                 self.activeUnclassifiedBarrier = nextBarrier
             }
+            if self.liveDecision != decision {
+                self.liveDecision = decision
+            }
 
             #if DEBUG
             if self.debugVideoFeeder != nil, let topBox = boxes.first {
@@ -1138,6 +1236,11 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             if self.debugVideoFeeder != nil {
                 let panLog = result.sentences.map { String(format: "%+.2f", $0.pan) }.joined(separator: ",")
                 NSLog("[GilnunSim] GUIDE risk=%d pan=[%@] text=%@", displayedRisk, panLog, result.voiceGuide)
+                NSLog(
+                    "[GilnunSim] DECISION action=%@ reason=%@ tone=%d urgency=%@ stopWarning=%d",
+                    decision.action.rawValue, decision.reason.rawValue, decision.tone.rawValue,
+                    result.voiceUrgency.rawValue, result.isStopWarning ? 1 : 0
+                )
             }
             #endif
 
@@ -1145,7 +1248,9 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             // and this is a non-stop single-event guidance update, dynamically rephrase via LLM within
             // the hard <= 420 ms deadline; otherwise speak the contextual NLG sentence immediately.
             let narrator = self.sceneAnalyzer.narrator
-            if !result.isStopWarning,
+            if allowLiveLLM,
+               !result.isStopWarning,
+               decision.allowsGenerativeRephrase,
                result.narrationContexts.count == 1,
                result.sentences.count == 1,
                let nCtx = result.narrationContexts.first,
@@ -1159,14 +1264,16 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
                         forget()
                         return
                     }
-                    let generated = await narrator.generateAsync(nCtx, fallback: fallbackText)
+                    let generated = await narrator.generateAsync(nCtx, decision: decision, fallback: fallbackText)
                     guard self.currentMode == .liveAnalyzing else {
                         forget()
                         return
                     }
-                    self.latestGuide = generated
+                    // The generated wording may not contradict the decision the screen and haptics show.
+                    let spokenText = GuidanceDecisionCopy.conflicts(generated, with: decision) ? fallbackText : generated
+                    self.latestGuide = spokenText
                     self.speechManager.speakGuidance(
-                        sentences: [SpokenSentence(text: generated, pan: pan)],
+                        sentences: [SpokenSentence(text: spokenText, pan: pan)],
                         priority: priority,
                         onDropped: forget
                     )
@@ -1259,6 +1366,10 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     // shortcut: the torch stays on until the mode changes, since a lit page always looks bright;
     // turn it off by exposure (ISO) if users find it wasteful.
     private func lightUpIfDark(_ analysis: OCRFrameAnalysis) {
+        guard performanceBudgetStorage.value.allowAutoTorch else {
+            darkFrameCount = 0
+            return
+        }
         darkFrameCount = analysis.brightness < Self.darkBrightness ? darkFrameCount + 1 : 0
         guard darkFrameCount >= 5, currentMode == .textDescription,
               let device = videoDevice, device.hasTorch, device.torchMode == .off else { return }
@@ -1392,27 +1503,11 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             return
         }
         hapticManager.play(.modeChanged)
-        if !latestGuide.isEmpty {
+        if !latestGuide.isEmpty, !latestGuide.hasPrefix("실시간 보행 안내") {
             speechManager.speak(latestGuide)
             return
         }
-        if let dropOff = activeDropOff {
-            speechManager.speak(String(format: "%@ 약 %.1f미터 앞이에요.", dropOff.heroHeadline, dropOff.distance))
-            return
-        }
-        if let signal = pedestrianSignal {
-            speechManager.speak("\(signal.state.heroHeadline). \(signal.state.heroSubtitle)")
-            return
-        }
-        if let box = liveBoxes.first {
-            if let dist = box.distanceText {
-                speechManager.speak("\(box.positionLabel) 약 \(dist)에 \(box.label)이 감지되었어요.")
-            } else {
-                speechManager.speak("\(box.positionLabel)에 \(box.label)이 감지되었어요.")
-            }
-            return
-        }
-        speechManager.speak(isLiveAnalysisRunning ? "전방 보행로가 깨끗해요." : "카메라와 비전 모델을 준비하고 있어요.")
+        speechManager.speak(GuidanceDecisionCopy.spokenSummary(for: liveDecision))
     }
 
     // MARK: - On-Demand Gemini Scene Description ("길게 눌러 장면 설명 듣기")

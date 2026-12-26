@@ -1,6 +1,6 @@
 //
 //  ContentView.swift
-//  Gilnun — Pure Monochrome editorial assistive UI for low-vision & blind pedestrians
+//  Gilnun — Pure Monochrome editorial assistive UI with refined situational semantic accents
 //
 
 import SwiftUI
@@ -20,28 +20,82 @@ private enum AppMode: String, CaseIterable {
     }
 }
 
-/// Pure monochrome palette — zero neon fills, zero gradients, 20.4:1 black-and-white editorial contrast.
+/// Matte monochrome base palette + single active situational accent color (never competing neon blocks).
 private enum MonoTheme {
     static let obsidian      = Color(red: 0.035, green: 0.035, blue: 0.043) // #09090B
     static let elevatedBlack = Color(red: 0.082, green: 0.082, blue: 0.098) // #151519
     static let pureWhite     = Color.white                                  // #FFFFFF
-    static let secondaryInk  = Color.white.opacity(0.52)
-    static let subheadlineInk = Color.white.opacity(0.68)
+    static let secondaryInk  = Color.white.opacity(0.58)
+    static let subheadlineInk = Color.white.opacity(0.70)
     static let mutedInk      = Color.white.opacity(0.36)
     static let hairline      = Color.white.opacity(0.11)
     static let capsuleBorder = Color.white.opacity(0.22)
+
+    // Refined semantic accents (Apple Dark Mode / Braun signal tones)
+    static let calmEmerald   = Color(red: 0.196, green: 0.843, blue: 0.294) // #32D74B
+    static let cautionAmber  = Color(red: 1.000, green: 0.722, blue: 0.000) // #FFB800
+    static let stopCoralRed  = Color(red: 1.000, green: 0.271, blue: 0.227) // #FF453A
 }
 
-private enum Severity {
-    case calm, warning, danger
+/// Pure presentation mapping of `GuidanceDecision.Tone` (never reads Korean sentence text).
+private enum SituationTone {
+    case calm        // Clear path ahead — quiet emerald dot & subtle hairline
+    case walkSignal  // Confirmed green pedestrian crosswalk signal — emerald pill & focus
+    case caution     // Obstacle ahead / bypass guidance / uncertain signal — warm amber pill & focus
+    case stop        // Immediate stop / red or flashing signal / stairs or curb drop-off — signal coral-red pill & focus
 
-    init(riskScore: Int) {
-        if riskScore >= 85 {
-            self = .danger
-        } else if riskScore >= 55 {
-            self = .warning
-        } else {
-            self = .calm
+    init(decisionTone: GuidanceDecision.Tone) {
+        switch decisionTone {
+        case .calm:    self = .calm
+        case .go:      self = .walkSignal
+        case .caution: self = .caution
+        case .stop:    self = .stop
+        }
+    }
+
+    var accent: Color {
+        switch self {
+        case .calm, .walkSignal: return MonoTheme.calmEmerald
+        case .caution:           return MonoTheme.cautionAmber
+        case .stop:              return MonoTheme.stopCoralRed
+        }
+    }
+
+    var badgeInk: Color {
+        switch self {
+        case .stop:              return MonoTheme.pureWhite
+        case .calm, .walkSignal, .caution: return MonoTheme.obsidian
+        }
+    }
+
+    var topLineOpacity: Double {
+        switch self {
+        case .calm:       return 0.34
+        case .walkSignal: return 0.78
+        case .caution:    return 0.85
+        case .stop:       return 0.92
+        }
+    }
+
+    var topLineHeight: CGFloat {
+        self == .calm ? 1.0 : 1.5
+    }
+
+    var ambientWashOpacity: Double {
+        switch self {
+        case .calm:       return 0.05
+        case .walkSignal: return 0.11
+        case .caution:    return 0.12
+        case .stop:       return 0.16
+        }
+    }
+
+    var reticleOpacity: Double {
+        switch self {
+        case .calm:       return 0.0
+        case .walkSignal: return 0.85
+        case .caution:    return 0.88
+        case .stop:       return 0.94
         }
     }
 }
@@ -64,12 +118,14 @@ struct ContentView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
 
-    private var severity: Severity {
-        Severity(riskScore: cam.latestLiveRiskScore)
-    }
-
-    private var primaryBox: LiveGuidanceBox? {
-        mode == .live ? cam.liveBoxes.first : nil
+    private var situationTone: SituationTone {
+        if cam.isCameraDenied {
+            return .stop
+        }
+        if cam.cameraStopMessage != nil {
+            return .caution
+        }
+        return SituationTone(decisionTone: cam.liveDecision.tone)
     }
 
     var body: some View {
@@ -246,25 +302,28 @@ struct ContentView: View {
     // MARK: - Clean Editorial Camera Viewfinder
     @ViewBuilder
     private func cameraViewport(width: CGFloat, height: CGFloat, safeTop: CGFloat) -> some View {
+        let tone = situationTone
+
         ZStack {
             Color.black
             cameraFeedView(width: width, height: height)
             TopScrim()
 
             if mode == .live {
-                // Subtle monochrome luminous highlight on worn braille guide blocks (zero neon glare).
+                // Subtle monochrome luminous highlight on worn braille guide blocks.
                 BrailleOverlay(
                     mask: cam.brailleMask,
                     imageSize: cam.liveImageSize,
                     tint: Color.white.opacity(0.20)
                 )
 
-                // Restrained hairline focus mark only when an active hazard is tracked.
-                if severity != .calm {
+                // Restrained hairline focus mark tinted in the single situational accent color.
+                if tone != .calm {
                     MonoFocusReticleOverlay(
                         boxes: cam.liveBoxes,
                         imageSize: cam.liveImageSize,
-                        isUrgent: severity == .danger,
+                        color: tone.accent.opacity(tone.reticleOpacity),
+                        lineWidth: tone == .stop ? 1.85 : 1.5,
                         topInset: safeTop + 10
                     )
                 }
@@ -308,27 +367,38 @@ struct ContentView: View {
         .clipped()
     }
 
-    // MARK: - Live Mode: Matte Obsidian Editorial Panel (38%)
+    // MARK: - Live Mode: Matte Obsidian Editorial Panel + Situational Semantic Accent (38%)
     @ViewBuilder
     private func liveBottomPanel(width: CGFloat, height: CGFloat, safeBottom: CGFloat) -> some View {
+        let tone = situationTone
         let copy = liveHeroCopy
-        let badge = liveInvertedBadge
+        let badge = liveStatusBadge
         let meta = liveMetadataLine
         let showingSceneQA = cam.isSceneQALoading || cam.latestSceneQAAnswer != nil
 
         VStack(alignment: .leading, spacing: 0) {
+            // Situational top accent hairline (1pt quiet emerald in calm, 1.5pt amber/coral when active)
             Rectangle()
-                .fill(MonoTheme.hairline)
-                .frame(height: 1)
+                .fill(tone.accent.opacity(tone.topLineOpacity))
+                .frame(height: tone.topLineHeight)
 
-            ZStack {
+            ZStack(alignment: .top) {
+                // Subtle ambient top wash fading cleanly into deep matte obsidian (#09090B)
+                LinearGradient(
+                    colors: [tone.accent.opacity(tone.ambientWashOpacity), .clear],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 82)
+                .allowsHitTesting(false)
+
                 backgroundGestureSurface
 
                 VStack(alignment: .leading, spacing: 0) {
                     if showingSceneQA {
                         ScrollView(.vertical, showsIndicators: false) {
                             VStack(alignment: .leading, spacing: 12) {
-                                metadataRow(badge: badge, text: meta)
+                                metadataRow(tone: tone, badge: badge, text: meta)
 
                                 Text(copy.headline)
                                     .font(.system(size: 24, weight: .bold))
@@ -345,7 +415,7 @@ struct ContentView: View {
                     } else {
                         Spacer(minLength: 10)
 
-                        metadataRow(badge: badge, text: meta)
+                        metadataRow(tone: tone, badge: badge, text: meta)
                             .allowsHitTesting(false)
 
                         Text(copy.headline)
@@ -391,16 +461,21 @@ struct ContentView: View {
     }
 
     @ViewBuilder
-    private func metadataRow(badge: String?, text: String) -> some View {
+    private func metadataRow(tone: SituationTone, badge: String?, text: String) -> some View {
         HStack(spacing: 8) {
             if let badge {
                 Text(badge)
                     .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(MonoTheme.obsidian)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2.5)
-                    .background(MonoTheme.pureWhite, in: Capsule())
+                    .foregroundStyle(tone.badgeInk)
+                    .padding(.horizontal, 8.5)
+                    .padding(.vertical, 3)
+                    .background(tone.accent, in: Capsule())
+            } else {
+                Circle()
+                    .fill(tone.accent)
+                    .frame(width: 6.5, height: 6.5)
             }
+
             Text(text)
                 .font(.system(size: 14, weight: .medium).monospacedDigit())
                 .foregroundStyle(MonoTheme.secondaryInk)
@@ -420,11 +495,24 @@ struct ContentView: View {
 
         VStack(alignment: .leading, spacing: 0) {
             Rectangle()
-                .fill(MonoTheme.hairline)
-                .frame(height: 1)
+                .fill(cam.isCameraDenied ? MonoTheme.stopCoralRed.opacity(0.85) : MonoTheme.hairline)
+                .frame(height: cam.isCameraDenied ? 1.5 : 1)
 
             VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .center) {
+                HStack(alignment: .center, spacing: 8) {
+                    if cam.isCameraDenied {
+                        Text("권한 필요")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(MonoTheme.pureWhite)
+                            .padding(.horizontal, 8.5)
+                            .padding(.vertical, 3)
+                            .background(MonoTheme.stopCoralRed, in: Capsule())
+                    } else if hasText {
+                        Circle()
+                            .fill(MonoTheme.calmEmerald)
+                            .frame(width: 6.5, height: 6.5)
+                    }
+
                     Text(cam.isCameraDenied
                          ? "카메라 권한 안내"
                          : (hasText ? "인식된 문자" : "카메라를 글씨에 맞춰 주세요"))
@@ -503,7 +591,7 @@ struct ContentView: View {
         .background(MonoTheme.obsidian, ignoresSafeAreaEdges: .bottom)
     }
 
-    // MARK: - Minimal Hairline Bottom Bar (`보행` · `문자` + `질문` Capsule)
+    // MARK: - Minimal Hairline Bottom Bar (`보행` · `문자` + `질문` Capsule — Always Pure Monochrome)
     private func bottomNavigationBar(safeBottom: CGFloat) -> some View {
         VStack(spacing: 0) {
             Rectangle()
@@ -675,37 +763,17 @@ struct ContentView: View {
         )
     }
 
-    // MARK: - Editorial Copy & Metadata Formatting
-    /// Short pure-white inverted pill shown ONLY on urgent stop / signal / drop-off / permission states.
-    private var liveInvertedBadge: String? {
+    // MARK: - Pure Presentation Mapping of `GuidanceDecision`
+    private var liveStatusBadge: String? {
         if cam.isCameraDenied {
             return "권한 필요"
         }
         if cam.cameraStopMessage != nil {
             return "일시 정지"
         }
-        if let dropOff = cam.activeDropOff {
-            return dropOff.kind == .stairsDown ? "내리막 계단" : "단차 주의"
-        }
-        if let signal = cam.pedestrianSignal {
-            switch signal.state {
-            case .red:           return "정지 신호"
-            case .flashingGreen: return "점멸 주의"
-            case .freshGreen, .midPhaseGreen: return nil
-            }
-        }
-        if severity == .danger {
-            let h = liveHeroCopy.headline
-            let isStopDirective = h.contains("멈춰")
-                || h.contains("기다려")
-                || h.contains("정지")
-                || cam.activeBypassDirection == .blocked
-            return isStopDirective ? "정지" : "주의"
-        }
-        return nil
+        return GuidanceDecisionCopy.badge(for: cam.liveDecision)
     }
 
-    /// Clean, single-line monochrome metadata above the main Korean sentence.
     private var liveMetadataLine: String {
         if cam.isCameraDenied {
             return cam.isCameraRestricted ? "기기 카메라 제한됨" : "카메라 접근 꺼짐"
@@ -713,115 +781,38 @@ struct ContentView: View {
         if cam.cameraStopMessage != nil {
             return "카메라 세션 대기 중"
         }
-        if let dropOff = cam.activeDropOff {
-            return String(format: "전방 %.1fm 지면 단차", dropOff.distance)
+        let base = GuidanceDecisionCopy.metadata(for: cam.liveDecision)
+        if cam.performanceLevel == .critical, cam.liveDecision.tone == .calm {
+            return "\(base) · 발열 절전"
         }
-        if let signal = cam.pedestrianSignal,
-           primaryBox == nil || primaryBox?.label == signal.state.badgeText {
-            switch signal.state {
-            case .red:           return "횡단보도 적색 신호"
-            case .flashingGreen: return "횡단보도 녹색 점멸"
-            case .freshGreen:    return "횡단보도 녹색 신호 · 좌우 확인"
-            case .midPhaseGreen: return "횡단보도 녹색 진행 중"
-            }
-        }
-        if let box = primaryBox {
-            var parts: [String] = []
-            parts.append("\(box.positionLabel) \(box.label)")
-            if let dist = box.distanceText {
-                parts.append(dist)
-            }
-            if severity != .calm {
-                switch cam.activeBypassDirection {
-                case .left:  parts.append("좌측 여유")
-                case .right: parts.append("우측 여유")
-                case .straight, .blocked: break
-                }
-            }
-            return parts.joined(separator: " · ")
-        }
-        if let barrier = cam.activeUnclassifiedBarrier {
-            var parts = [barrier.shortLabel, String(format: "%.1fm", barrier.distanceMeters)]
-            switch cam.activeBypassDirection {
-            case .left:  parts.append("좌측 여유")
-            case .right: parts.append("우측 여유")
-            case .straight, .blocked: break
-            }
-            return parts.joined(separator: " · ")
-        }
-        if let corridor = cam.activeCorridorProfile, cam.isLiveAnalysisRunning {
-            let centerM = min(5.0, max(0.5, corridor.centerClearMeters))
-            if centerM >= 2.6 {
-                return String(format: "전방 %.1fm 열림", centerM)
-            }
-        }
-        return cam.isLiveAnalysisRunning ? "전방 보행로 열림" : "카메라 준비 중"
+        return base
     }
 
     private var liveHeroCopy: (headline: String, sub: String) {
         if cam.isCameraDenied {
-            let p = Self.splitSentences(cam.cameraAccessMessage)
-            return (cam.isCameraRestricted ? "카메라 사용이 제한되어 있습니다" : "카메라 권한을 켜 주세요", p.detail ?? p.headline)
+            return (
+                cam.isCameraRestricted ? "카메라 사용이 제한되어 있습니다" : "카메라 권한을 켜 주세요",
+                cam.cameraAccessMessage
+            )
         }
         if let stop = cam.cameraStopMessage {
-            let p = Self.splitSentences(stop)
-            return ("카메라가 잠시 멈췄습니다", p.headline)
+            return ("카메라가 잠시 멈췄습니다", stop)
         }
-        if !cam.latestGuide.isEmpty {
-            let p = Self.splitSentences(cam.latestGuide)
-            if let detail = p.detail, !detail.isEmpty {
-                if detail.count <= p.headline.count {
-                    return (Self.trimPeriod(detail), p.headline)
-                } else {
-                    return (Self.trimPeriod(p.headline), detail)
-                }
-            }
-            return (Self.trimPeriod(p.headline), "")
-        }
-        if let dropOff = cam.activeDropOff, primaryBox == nil {
-            return (dropOff.heroHeadline, dropOff.heroSubtitle)
-        }
-        if let signal = cam.pedestrianSignal,
-           primaryBox == nil || primaryBox?.label == signal.state.badgeText {
-            return (signal.state.heroHeadline, signal.state.heroSubtitle)
-        }
-        if let box = primaryBox {
-            switch cam.activeBypassDirection {
-            case .left where severity != .calm:
-                return ("왼편으로 비켜 가세요", "\(box.positionLabel)에 \(box.label)이 있습니다")
-            case .right where severity != .calm:
-                return ("오른편으로 비켜 가세요", "\(box.positionLabel)에 \(box.label)이 있습니다")
-            case .blocked where severity == .danger:
-                return ("걸음을 멈춰 주세요", "정면에 \(box.label)이 가깝습니다")
-            default:
-                return ("\(box.positionLabel) \(box.label)에 유의하세요", "")
-            }
-        }
-        if let barrier = cam.activeUnclassifiedBarrier {
-            switch cam.activeBypassDirection {
-            case .left:
-                return ("왼편 통로로 이동하세요", String(format: "정면 약 %.1fm 앞 %@", barrier.distanceMeters, barrier.shortLabel))
-            case .right:
-                return ("오른편 통로로 이동하세요", String(format: "정면 약 %.1fm 앞 %@", barrier.distanceMeters, barrier.shortLabel))
-            default:
-                return ("속도를 늦춰 확인해 주세요", String(format: "정면 약 %.1fm 앞 %@", barrier.distanceMeters, barrier.shortLabel))
-            }
-        }
-        return (
-            cam.isLiveAnalysisRunning ? "앞길이 비어 있습니다" : "주변 안내를 준비하고 있습니다",
-            ""
-        )
-    }
 
-    private static func splitSentences(_ message: String) -> (headline: String, detail: String?) {
-        guard let end = message.range(of: ". ") else { return (message, nil) }
-        let headline = String(message[..<end.lowerBound]) + "."
-        let detail = message[end.upperBound...].trimmingCharacters(in: .whitespaces)
-        return (headline, detail.isEmpty ? nil : detail)
-    }
+        let decision = cam.liveDecision
+        let headline = GuidanceDecisionCopy.headline(for: decision)
+        let guide = cam.latestGuide.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasLiveExplanation = !guide.isEmpty && !guide.hasPrefix("실시간 보행 안내")
 
-    private static func trimPeriod(_ text: String) -> String {
-        text.hasSuffix(".") ? String(text.dropLast()) : text
+        if decision.tone == .calm {
+            // Keep clear-path state tranquil; only show supplementary braille guide if one was just spoken.
+            return (headline, hasLiveExplanation ? guide : "")
+        }
+
+        if hasLiveExplanation {
+            return (headline, guide)
+        }
+        return (headline, GuidanceDecisionCopy.steadyDetail(for: decision))
     }
 }
 
@@ -924,11 +915,12 @@ private func aspectFillRect(_ n: CGRect, image imageSize: CGSize, view: CGSize) 
     )
 }
 
-// MARK: - Minimal Hairline Focus Reticle (No Neon Stickers)
+// MARK: - Minimal Situational-Tinted Focus Reticle (No Text Stickers)
 private struct MonoFocusReticleOverlay: View {
     let boxes: [LiveGuidanceBox]
     let imageSize: CGSize
-    let isUrgent: Bool
+    let color: Color
+    let lineWidth: CGFloat
     let topInset: CGFloat
 
     var body: some View {
@@ -950,7 +942,7 @@ private struct MonoFocusReticleOverlay: View {
                 p.addLine(to: CGPoint(x: r.minX, y: r.minY))
                 p.addLine(to: CGPoint(x: r.minX + arm, y: r.minY))
 
-                p.move(to: CGPoint(x: r.maxX - arm, y: r.minY))
+                p.move(to: CGPoint(x: r.maxX - arm, y: yMinClamp(r)))
                 p.addLine(to: CGPoint(x: r.maxX, y: r.minY))
                 p.addLine(to: CGPoint(x: r.maxX, y: r.minY + arm))
 
@@ -964,17 +956,21 @@ private struct MonoFocusReticleOverlay: View {
 
                 ctx.stroke(
                     p,
-                    with: .color(.white.opacity(isUrgent ? 0.88 : 0.50)),
-                    style: StrokeStyle(lineWidth: isUrgent ? 1.75 : 1.25, lineCap: .square)
+                    with: .color(color),
+                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .square)
                 )
             }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
+
+    private func yMinClamp(_ r: CGRect) -> CGFloat {
+        r.minY
+    }
 }
 
 // MARK: - Preview
-#Preview("길눈 Pure 모노크롬") {
+#Preview("길눈 Pure 모노크롬 + 시맨틱 포인트") {
     ContentView()
 }

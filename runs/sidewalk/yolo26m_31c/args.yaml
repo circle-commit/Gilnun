@@ -1,11 +1,11 @@
 task: detect
 mode: train
-model: /content/drive/MyDrive/gilnun_sidewalk/yolo26m_31c_v1/weights/best.pt
+model: /content/drive/MyDrive/gilnun_sidewalk/yolo26m_31c_v2/weights/best.pt
 data: /content/Gilnun/datasets/colab_finetune/data_finetune.yaml
-epochs: 10
+epochs: 8
 time: null
 patience: 5
-batch: 48
+batch: 24
 imgsz: 960
 save: true
 save_period: 1
@@ -13,7 +13,7 @@ cache: false
 device: "0"
 workers: 12
 project: /content/drive/MyDrive/gilnun_sidewalk
-name: yolo26m_31c_v2
+name: yolo26m_31c_v3
 exist_ok: true
 pretrained: true
 cls_remap: true
@@ -24,7 +24,7 @@ deterministic: false
 single_cls: false
 rect: false
 cos_lr: true
-close_mosaic: 4
+close_mosaic: 2
 resume: false
 amp: true
 fraction: 1.0
@@ -72,11 +72,11 @@ dynamic: false
 simplify: true
 opset: null
 workspace: null
-lr0: 0.0015
+lr0: 0.00075
 lrf: 0.05
 momentum: 0.937
-weight_decay: 0.0005
-warmup_epochs: 1.0
+weight_decay: 0.0008
+warmup_epochs: 0.8
 warmup_momentum: 0.8
 warmup_bias_lr: 0.1
 distill_model: null
@@ -95,7 +95,7 @@ dlam: 1.0
 nbs: 64
 hsv_h: 0.015
 hsv_s: 0.7
-hsv_v: 0.4
+hsv_v: 0.5
 degrees: 5.0
 translate: 0.1
 scale: 0.5
@@ -113,4 +113,4 @@ auto_augment: randaugment
 erasing: 0.4
 cfg: null
 tracker: ultralytics-tracker.yaml
-save_dir: /content/drive/MyDrive/gilnun_sidewalk/yolo26m_31c_v2
+save_dir: /content/drive/MyDrive/gilnun_sidewalk/yolo26m_31c_v3

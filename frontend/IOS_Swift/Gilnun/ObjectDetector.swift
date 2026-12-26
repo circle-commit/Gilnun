@@ -18,40 +18,40 @@ nonisolated final class ObjectDetector {
     static let modelName = "SidewalkDetector"
     static let defaultConfidenceThreshold = 0.25
 
-    /// Per-class confidence thresholds calibrated for YOLO26m v2 across 6,551 held-out multi-domain
+    /// Per-class confidence thresholds calibrated for YOLO26m v3 across 6,551 held-out multi-domain
     /// frames using safety-weighted F_beta objectives (keep in sync with `vision/thresholds.py`
     /// and Android `ObjectDetector.kt`).
     static let classConfidenceThresholds: [String: Double] = [
-        "person": 0.40,
-        "car": 0.32,
+        "person": 0.38,
+        "car": 0.35,
         "truck": 0.25,
-        "bus": 0.30,
+        "bus": 0.32,
         "bicycle": 0.22,
         "motorcycle": 0.22,
-        "scooter": 0.25,
+        "scooter": 0.22,
         "wheelchair": 0.22,
         "stroller": 0.25,
         "traffic_light": 0.30,
-        "traffic_sign": 0.35,
+        "traffic_sign": 0.38,
         "pole": 0.48,
         "bollard": 0.25,
-        "bench": 0.28,
-        "tree_trunk": 0.45,
+        "bench": 0.25,
+        "tree_trunk": 0.42,
         "movable_signage": 0.55,
         "potted_plant": 0.25,
         "parking_meter": 0.30,
         "stop": 0.38,
-        "table": 0.48,
+        "table": 0.45,
         "barricade": 0.22,
-        "chair": 0.42,
+        "chair": 0.45,
         "fire_hydrant": 0.25,
         "kiosk": 0.30,
         "carrier": 0.45,
-        "dog": 0.22,
+        "dog": 0.25,
         "traffic_light_controller": 0.30,
         "power_controller": 0.30,
-        "traffic_cone": 0.30,
-        "trash": 0.42,
+        "traffic_cone": 0.25,
+        "trash": 0.40,
         "trash_bin": 0.22,
     ]
 
