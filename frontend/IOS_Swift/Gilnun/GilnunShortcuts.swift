@@ -66,6 +66,32 @@ struct DescribeSceneIntent: AppIntent {
     }
 }
 
+/// Opens Gilnun and starts hands-free Korean voice listening to ask a question about the camera scene.
+struct VoiceAskSceneIntent: AppIntent {
+    static let title: LocalizedStringResource = "음성으로 앞 장면 질문하기"
+    static let description = IntentDescription("길눈 마이크를 켜고 카메라 앞 장면에 대해 궁금한 점을 말로 물어봅니다.")
+    static let openAppWhenRun: Bool = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        ShortcutRouter.shared.trigger(.voiceAskScene)
+        return .result()
+    }
+}
+
+/// Snapshots the rolling 3-second field-test window (keyframes + YOLO detections + decision) on device.
+struct CaptureFieldReportIntent: AppIntent {
+    static let title: LocalizedStringResource = "현장 오탐·미탐 장면 기록"
+    static let description = IntentDescription("직전 3초간의 보행 장면과 판단 기록을 기기에 저장해 모델 개선용 리포트로 남깁니다.")
+    static let openAppWhenRun: Bool = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        ShortcutRouter.shared.trigger(.captureFieldReport)
+        return .result()
+    }
+}
+
 /// Registers zero-setup Siri phrases, Action Button shortcuts, and Spotlight actions for Gilnun ("길눈").
 struct GilnunShortcutsProvider: AppShortcutsProvider {
     static var shortcutTileColor: ShortcutTileColor { .orange }
@@ -118,6 +144,24 @@ struct GilnunShortcutsProvider: AppShortcutsProvider {
             ],
             shortTitle: "AI 장면 설명",
             systemImageName: "sparkles"
+        )
+        AppShortcut(
+            intent: VoiceAskSceneIntent(),
+            phrases: [
+                "\(.applicationName)한테 물어보기",
+                "\(.applicationName) 음성 질문",
+            ],
+            shortTitle: "음성 장면 질문",
+            systemImageName: "mic.fill"
+        )
+        AppShortcut(
+            intent: CaptureFieldReportIntent(),
+            phrases: [
+                "\(.applicationName) 오탐 기록해줘",
+                "\(.applicationName) 장면 캡처해줘",
+            ],
+            shortTitle: "오탐·미탐 기록",
+            systemImageName: "flag"
         )
     }
 }

@@ -1,6 +1,7 @@
-import SwiftUI
+import CoreGraphics
+import Foundation
 
-enum LiveOCRStatus: String {
+nonisolated enum LiveOCRStatus: String, Equatable, Sendable {
     case searching = "문자를 찾는 중..."
     case detected = "문자를 감지했습니다"
     case stabilizing = "화면을 안정화하는 중..."
@@ -17,13 +18,15 @@ enum LiveOCRStatus: String {
 ///
 /// `rect` is normalized to the 0...1 image coordinate space so the view layer can
 /// map it onto an aspect-fill camera preview at any screen size.
-struct LiveGuidanceBox: Identifiable {
-    let id = UUID()
+nonisolated struct LiveGuidanceBox: Identifiable, Equatable, Sendable {
+    var id: String {
+        "\(label)-\(positionLabel)-\(Int((rect.minX * 1000).rounded()))-\(Int((rect.minY * 1000).rounded()))"
+    }
     let rect: CGRect
     let riskScore: Int
     let label: String
     /// "왼쪽", "정면" or "오른쪽".
     let positionLabel: String
-    /// LiDAR distance such as "2.1m", nil without a reading.
+    /// LiDAR / fused distance such as "2.1m", nil without a reading.
     var distanceText: String?
 }

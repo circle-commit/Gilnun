@@ -225,4 +225,103 @@ func runSceneQATests() {
             && fallbackResult?.model == "gemini-helium",
         "sceneQA BYOK fallback: retries with gemini-helium on v1beta when primary v1 model returns 404"
     )
+
+    // 6. VoiceQuestionNormalizer & VoiceEndpointDetector (Push-to-Talk hold vs hands-free 1.25s silence)
+    expect(VoiceQuestionNormalizer.clean("  음... ") == nil, "voice normalizer: drops hesitation filler '음'")
+    expect(VoiceQuestionNormalizer.clean(" 어 ") == nil, "voice normalizer: drops hesitation filler '어'")
+    expect(
+        VoiceQuestionNormalizer.clean("  앞에 있는 가게 이름이 뭐야?  ") == "앞에 있는 가게 이름이 뭐야?",
+        "voice normalizer: trims whitespace and preserves Korean question"
+    )
+
+    var endpoint = VoiceEndpointDetector(silenceFinalizeDuration: 1.25, noSpeechTimeout: 5.0, maxRecordingDuration: 9.0)
+    endpoint.start(at: 100.0)
+    expect(endpoint.evaluate(at: 101.0, isHoldingButton: false) == .keepListening, "voice endpoint: waits for speech")
+    endpoint.observeTranscript("신호등 무슨", isFinal: false, at: 101.2)
+    endpoint.observeTranscript("신호등 무슨 불이야", isFinal: false, at: 101.8)
+    // While holding PTT button, pausing for 2.0s must NOT prematurely submit
+    expect(endpoint.evaluate(at: 103.8, isHoldingButton: true) == .keepListening, "voice endpoint: keeps listening while finger holds PTT")
+    // Once finger is released (or in hands-free mode), 1.25s after last transcript change finalizes
+    expect(
+        endpoint.evaluate(at: 103.2, isHoldingButton: false) == .finalizeWithQuestion("신호등 무슨 불이야"),
+        "voice endpoint: finalizes after 1.25s silence once released"
+    )
+
+    var silentEndpoint = VoiceEndpointDetector(silenceFinalizeDuration: 1.25, noSpeechTimeout: 5.0, maxRecordingDuration: 9.0)
+    silentEndpoint.start(at: 200.0)
+    expect(silentEndpoint.evaluate(at: 205.1, isHoldingButton: false) == .finishWithoutQuestion, "voice endpoint: times out cleanly when no speech arrives")
+
+    // 7. Question-aware offline answering (`OnDeviceSceneSummarizer.classifyIntent` & `answerQuestion`)
+    expect(
+        OnDeviceSceneSummarizer.classifyIntent(for: "지금 신호등 무슨 불이야?") == .signal,
+        "question intent: classifies crosswalk signal query"
+    )
+    expect(
+        OnDeviceSceneSummarizer.classifyIntent(for: "앞에 간판에 뭐라고 적혀 있어?") == .textOrSign,
+        "question intent: classifies sign OCR query"
+    )
+    expect(
+        OnDeviceSceneSummarizer.classifyIntent(for: "어느 쪽으로 비켜 가면 돼?") == .clearPathOrDirection,
+        "question intent: classifies corridor bypass query"
+    )
+
+    let signalAns = OnDeviceSceneSummarizer.answerQuestion(
+        question: "신호등 무슨 불이야?",
+        detections: [carCenter],
+        signalState: .red
+    )
+    expect(signalAns.contains("빨간불") && signalAns.contains("기다려"), "question answer: red signal direct answer: \(signalAns)")
+
+    let signAns = OnDeviceSceneSummarizer.answerQuestion(
+        question: "간판에 뭐라고 써 있어?",
+        detections: [],
+        signTexts: ["스타벅스", "아메리카노 4500원"]
+    )
+    expect(signAns.contains("스타벅스") && signAns.contains("4500원"), "question answer: reads sign OCR texts: \(signAns)")
+
+    let benchRight = SceneDetection(
+        label: "bench",
+        koreanLabel: "벤치",
+        confidence: 0.81,
+        bbox: BoundingBox(x1: 780, y1: 700, x2: 1020, y2: 1180),
+        frameWidth: 1080,
+        position: .right,
+        areaRatio: 0.06,
+        verticalRatio: 0.62,
+        distanceMeters: 2.3
+    )
+    let foundBenchAns = OnDeviceSceneSummarizer.answerQuestion(
+        question: "근처에 앉을 벤치 있어?",
+        detections: [carCenter, benchRight]
+    )
+    expect(
+        foundBenchAns.contains("오른쪽") && foundBenchAns.contains("2.3미터") && foundBenchAns.contains("벤치가"),
+        "question answer: reports specific target direction, distance, and josa: \(foundBenchAns)"
+    )
+
+    let missingBenchAns = OnDeviceSceneSummarizer.answerQuestion(
+        question: "벤치 있어?",
+        detections: [carCenter]
+    )
+    expect(
+        missingBenchAns.contains("벤치나 의자가 감지되지 않았어요"),
+        "question answer: reports absent target cleanly: \(missingBenchAns)"
+    )
+
+    let corridor = DepthCorridorProfile(
+        leftClearMeters: 1.3,
+        centerClearMeters: 1.5,
+        rightClearMeters: 3.8,
+        safeBypass: .right,
+        unclassifiedBarrier: nil
+    )
+    let pathAns = OnDeviceSceneSummarizer.answerQuestion(
+        question: "어느 쪽 길이 열려 있어?",
+        detections: [carCenter],
+        corridorProfile: corridor
+    )
+    expect(
+        pathAns.contains("오른쪽 통로가 약 3.8미터 열려"),
+        "question answer: reports open depth corridor meters: \(pathAns)"
+    )
 }

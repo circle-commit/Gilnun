@@ -3,30 +3,39 @@ import Foundation
 
 /// Commands triggered from iPhone Action Button, Siri App Shortcuts, Back Tap, `gilnun://` URLs,
 /// or `-GilnunShortcut` launch arguments.
-nonisolated enum ShortcutCommand: String, Equatable {
-    case startLive = "live"
-    case startOCR = "ocr"
-    case toggleMode = "toggle"
-    case repeatLastText = "repeat"
-    case describeScene = "describe"
+nonisolated enum ShortcutCommand: Equatable, Sendable {
+    case startLive
+    case startOCR
+    case toggleMode
+    case repeatLastText
+    case describeScene
+    case voiceAskScene
+    case askSceneQuestion(String)
+    case captureFieldReport
 
-    /// Parses `-GilnunShortcut <live|ocr|toggle|repeat>` from process launch arguments.
+    /// Parses `-GilnunShortcut <live|ocr|toggle|repeat|describe|voice|report>` from process launch arguments.
     static func fromLaunchArguments(_ arguments: [String]) -> ShortcutCommand? {
         guard let flagIndex = arguments.firstIndex(of: "-GilnunShortcut"),
               flagIndex + 1 < arguments.count else {
             return nil
         }
-        return parse(token: arguments[flagIndex + 1])
+        return parse(token: arguments[flagIndex + 1], queryQuestion: nil)
     }
 
-    /// Parses `gilnun://live`, `gilnun://ocr`, `gilnun://toggle`, or `gilnun://repeat`.
+    /// Parses `gilnun://live`, `gilnun://ocr`, `gilnun://toggle`, `gilnun://repeat`,
+    /// `gilnun://describe`, `gilnun://voice`, `gilnun://ask?q=...`, or `gilnun://report`.
     static func fromURL(_ url: URL) -> ShortcutCommand? {
         guard url.scheme?.lowercased() == "gilnun" else { return nil }
         let raw = (url.host ?? url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")))
-        return parse(token: raw)
+        let queryQuestion = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?
+            .first(where: { $0.name == "q" || $0.name == "question" })?
+            .value?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return parse(token: raw, queryQuestion: queryQuestion)
     }
 
-    private static func parse(token: String) -> ShortcutCommand? {
+    private static func parse(token: String, queryQuestion: String?) -> ShortcutCommand? {
         switch token.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "live", "walk", "guidance":
             return .startLive
@@ -36,8 +45,20 @@ nonisolated enum ShortcutCommand: String, Equatable {
             return .toggleMode
         case "repeat", "replay":
             return .repeatLastText
-        case "describe", "scene", "ask", "ai":
+        case "voice", "voice-ask", "ptt", "mic":
+            return .voiceAskScene
+        case "ask":
+            if let q = queryQuestion, !q.isEmpty {
+                return .askSceneQuestion(q)
+            }
             return .describeScene
+        case "describe", "scene", "ai":
+            if let q = queryQuestion, !q.isEmpty {
+                return .askSceneQuestion(q)
+            }
+            return .describeScene
+        case "report", "feedback", "capture", "bug":
+            return .captureFieldReport
         default:
             return nil
         }

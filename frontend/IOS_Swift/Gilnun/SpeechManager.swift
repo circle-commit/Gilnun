@@ -18,6 +18,8 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
 
     private var silentSpeechWorkItem: DispatchWorkItem?
     private var isSilentSpeaking = false
+    /// True while the microphone is actively recording a user's spoken scene question.
+    private(set) var isRecordingVoiceInput = false
 
     private static var isMutedInSimulator: Bool {
         #if targetEnvironment(simulator)
@@ -95,6 +97,10 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         guard !text.isEmpty else { return }
 
         DispatchQueue.main.async {
+            if self.isRecordingVoiceInput {
+                self.isRecordingVoiceInput = false
+                self.configureAudioSession()
+            }
             self.pendingNotice = nil
             self.reportDropped(self.guidanceQueue.clear())
             self.startSpeaking(
@@ -158,6 +164,58 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         }
     }
 
+    /// Silences any active TTS utterance immediately and holds non-emergency background speech
+    /// while `VoiceQuestionRecognizer` records from the microphone.
+    func pauseForVoiceInput() {
+        let work = {
+            self.isRecordingVoiceInput = true
+            self.pendingNotice = nil
+            self.reportDropped(self.guidanceQueue.clear())
+            self.playbackGeneration &+= 1
+            self.speechWatchdogWorkItem?.cancel()
+            self.speechWatchdogWorkItem = nil
+            self.sessionDeactivateWorkItem?.cancel()
+            self.sessionDeactivateWorkItem = nil
+
+            let previousActive = self.activeUtterance
+            self.activeUtterance = nil
+            self.currentPriority = nil
+
+            if Self.isMutedInSimulator {
+                self.silentSpeechWorkItem?.cancel()
+                self.silentSpeechWorkItem = nil
+                self.isSilentSpeaking = false
+            } else {
+                if previousActive != nil || self.synthesizer.isSpeaking {
+                    self.synthesizer.stopSpeaking(at: .immediate)
+                }
+            }
+
+            if let previousActive {
+                self.settleHandlers(for: previousActive, heard: false)
+            }
+        }
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.async(execute: work)
+        }
+    }
+
+    /// Releases the microphone hold and restores the navigation `.playback` / `.voicePrompt` session.
+    func resumeAfterVoiceInput() {
+        let work = {
+            guard self.isRecordingVoiceInput else { return }
+            self.isRecordingVoiceInput = false
+            self.configureAudioSession()
+        }
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.async(execute: work)
+        }
+    }
+
     /// Speaks live guidance sentences reliably through `AVSpeechSynthesizer.speak`.
     func speakGuidance(
         sentences: [SpokenSentence],
@@ -168,6 +226,17 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         guard !valid.isEmpty else { return }
 
         DispatchQueue.main.async {
+            // While the user is speaking a voice question, suppress non-emergency background
+            // chatter so TTS does not bleed into the open microphone; critical/stop emergencies
+            // cancel recording upstream and always break through.
+            if self.isRecordingVoiceInput, !priority.isStopWarning, priority.urgency < .critical {
+                onDropped?()
+                return
+            }
+            if self.isRecordingVoiceInput {
+                self.isRecordingVoiceInput = false
+                self.configureAudioSession()
+            }
             let playing = self.isCurrentlySpeaking ? self.currentPriority : nil
             let decision = self.guidanceQueue.offer(
                 Guidance(sentences: valid, onDropped: onDropped),

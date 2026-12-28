@@ -2,7 +2,7 @@ import AVFoundation
 import CoreImage
 import Vision
 
-struct OCRFrameAnalysis {
+nonisolated struct OCRFrameAnalysis {
     let textRegion: CGRect?
     let confidence: Float
     let blurScore: Double
@@ -52,7 +52,7 @@ nonisolated struct DetailRead {
     }
 }
 
-final class OCRFrameAnalyzer {
+nonisolated final class OCRFrameAnalyzer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "gilnun.ocr.frame-analyzer", qos: .userInitiated)
     private let stateLock = NSLock()
     private let request = VNRecognizeTextRequest()
@@ -116,7 +116,8 @@ final class OCRFrameAnalyzer {
     }
 
     func analyze(sampleBuffer: CMSampleBuffer, completion: @escaping (OCRFrameAnalysis) -> Void) {
-        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        guard let rawPixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        nonisolated(unsafe) let pixelBuffer = rawPixelBuffer
         let now = Date()
         let acquired = stateLock.withLock { () -> Bool in
             guard !isAnalyzing, now.timeIntervalSince(lastAnalysisDate) >= minimumFrameInterval else {

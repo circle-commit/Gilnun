@@ -125,11 +125,10 @@ struct ContentView: View {
         if cam.cameraStopMessage != nil {
             return .caution
         }
-        return SituationTone(decisionTone: cam.liveDecision.tone)
+        return SituationTone(decisionTone: cam.liveState.decision.tone)
     }
 
     var body: some View {
-        // Outer GeometryReader captures hardware safe-area insets before `.ignoresSafeArea()`.
         GeometryReader { safeGeo in
             let safeTop = max(safeGeo.safeAreaInsets.top, 48)
             let safeBottom = max(safeGeo.safeAreaInsets.bottom, 14)
@@ -140,8 +139,6 @@ struct ContentView: View {
                 let panelHeight = max(0, geo.size.height - viewportHeight)
 
                 VStack(spacing: 0) {
-                    // Single persistent CameraPreview across Live (62%) and OCR (28%) modes
-                    // so AVCaptureSession's video preview connection never drops on mode switches.
                     cameraViewport(
                         width: geo.size.width,
                         height: viewportHeight,
@@ -167,10 +164,12 @@ struct ContentView: View {
         }
         .background(MonoTheme.obsidian)
         .accessibilityAction(.magicTap) { toggleMode() }
+        .accessibilityAction(named: "음성으로 장면 질문하기") { cam.beginVoiceQuestion(isHoldingButton: false) }
         .accessibilityAction(named: "AI 장면 설명 듣기") { cam.requestSceneDescription() }
-        .accessibilityAction(named: "AI 장면 설명 설정") { cam.isSceneQASettingsPresented = true }
+        .accessibilityAction(named: "현장 오탐·미탐 캡처") { cam.captureFieldReport() }
+        .accessibilityAction(named: "길눈 설정") { cam.isSceneQASettingsPresented = true }
         .sheet(isPresented: $cam.isSceneQASettingsPresented) {
-            SceneQASettingsSheet {
+            SceneQASettingsSheet(cam: cam) {
                 cam.refreshSceneQAConnectionBadge()
             }
         }
@@ -256,6 +255,34 @@ struct ContentView: View {
             } else {
                 cam.requestSceneDescription()
             }
+        case .voiceAskScene:
+            if isColdStart {
+                cam.setMode(mode.processingMode)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    cam.beginVoiceQuestion(isHoldingButton: false)
+                }
+            } else {
+                cam.beginVoiceQuestion(isHoldingButton: false)
+            }
+        case .askSceneQuestion(let question):
+            if isColdStart {
+                cam.setMode(mode.processingMode)
+                let delay = SceneQAClient.currentMode() == .needsSetup ? 0.35 : 0.9
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    cam.requestSceneDescription(question: question)
+                }
+            } else {
+                cam.requestSceneDescription(question: question)
+            }
+        case .captureFieldReport:
+            if isColdStart {
+                cam.setMode(mode.processingMode)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    cam.captureFieldReport()
+                }
+            } else {
+                cam.captureFieldReport()
+            }
         }
     }
 
@@ -303,6 +330,8 @@ struct ContentView: View {
     @ViewBuilder
     private func cameraViewport(width: CGFloat, height: CGFloat, safeTop: CGFloat) -> some View {
         let tone = situationTone
+        let live = cam.liveState
+        let field = cam.fieldFeedbackState
 
         ZStack {
             Color.black
@@ -310,18 +339,16 @@ struct ContentView: View {
             TopScrim()
 
             if mode == .live {
-                // Subtle monochrome luminous highlight on worn braille guide blocks.
                 BrailleOverlay(
-                    mask: cam.brailleMask,
-                    imageSize: cam.liveImageSize,
+                    mask: live.brailleMask,
+                    imageSize: live.imageSize,
                     tint: Color.white.opacity(0.20)
                 )
 
-                // Restrained hairline focus mark tinted in the single situational accent color.
                 if tone != .calm {
                     MonoFocusReticleOverlay(
-                        boxes: cam.liveBoxes,
-                        imageSize: cam.liveImageSize,
+                        boxes: live.boxes,
+                        imageSize: live.imageSize,
                         color: tone.accent.opacity(tone.reticleOpacity),
                         lineWidth: tone == .stop ? 1.85 : 1.5,
                         topInset: safeTop + 10
@@ -329,16 +356,36 @@ struct ContentView: View {
                 }
             }
 
-            // Minimal Leica-style 1pt viewfinder corner hairlines
-            ViewfinderFrameMarks(topInset: safeTop + 14)
+            ViewfinderFrameMarks(topInset: safeTop + 54)
 
-            // Background gesture layer sits strictly behind the top-right settings control.
+            // Background gesture layer sits strictly behind top controls.
             backgroundGestureSurface
 
-            // Single understated monochrome settings icon at top-right
-            VStack {
-                HStack {
+            VStack(spacing: 8) {
+                HStack(spacing: 10) {
+                    if field.isQuickButtonVisible {
+                        Button {
+                            cam.captureFieldReport()
+                        } label: {
+                            Image(systemName: "flag")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(Color.white.opacity(0.86))
+                                .frame(width: 36, height: 36)
+                                .background(MonoTheme.obsidian.opacity(0.56), in: Circle())
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(MonoTheme.hairline, lineWidth: 1)
+                                )
+                                .frame(width: 46, height: 46)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(MonoPressButtonStyle())
+                        .accessibilityLabel("현장 오탐·미탐 캡처")
+                        .accessibilityHint("직전 3초간의 보행 화면과 판단 기록을 저장합니다.")
+                    }
+
                     Spacer()
+
                     Button {
                         cam.isSceneQASettingsPresented = true
                     } label: {
@@ -355,16 +402,75 @@ struct ContentView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(MonoPressButtonStyle())
-                    .accessibilityLabel("AI 장면 설명 설정 (\(cam.sceneQAConnectionBadge))")
+                    .accessibilityLabel("길눈 설정 (\(cam.sceneQAState.connectionBadge))")
                 }
                 .padding(.top, safeTop + 2)
-                .padding(.trailing, 14)
+                .padding(.horizontal, 14)
+
+                if field.recentToastReportID != nil {
+                    fieldCaptureToastBar(selectedTag: field.recentToastTag ?? .general)
+                        .padding(.horizontal, 18)
+                        .transition(.opacity)
+                }
 
                 Spacer(minLength: 0)
             }
         }
         .frame(width: width, height: height)
         .clipped()
+    }
+
+    /// Quiet auto-dismissing monochrome tag bar shown for ~4.8s right after a 1-tap field capture.
+    private func fieldCaptureToastBar(selectedTag: FieldReportTag) -> some View {
+        HStack(spacing: 8) {
+            Text("3초 장면 저장됨")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(MonoTheme.pureWhite)
+
+            Spacer(minLength: 4)
+
+            fieldTagPill(.falsePositive, selectedTag: selectedTag)
+            fieldTagPill(.falseNegative, selectedTag: selectedTag)
+
+            Button {
+                cam.dismissFieldReportToast()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(MonoTheme.secondaryInk)
+                    .frame(width: 26, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("캡처 알림 닫기")
+        }
+        .padding(.leading, 13)
+        .padding(.trailing, 8)
+        .padding(.vertical, 6)
+        .background(MonoTheme.obsidian.opacity(0.88), in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(MonoTheme.capsuleBorder, lineWidth: 1)
+        )
+    }
+
+    private func fieldTagPill(_ tag: FieldReportTag, selectedTag: FieldReportTag) -> some View {
+        let isSelected = (tag == selectedTag)
+        return Button {
+            cam.retagRecentFieldReport(tag)
+        } label: {
+            Text(tag.koreanBadge)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(isSelected ? MonoTheme.obsidian : MonoTheme.pureWhite)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(
+                    isSelected ? MonoTheme.pureWhite : Color.white.opacity(0.10),
+                    in: Capsule()
+                )
+        }
+        .buttonStyle(MonoPressButtonStyle())
+        .accessibilityLabel("\(tag.koreanTitle)으로 분류")
     }
 
     // MARK: - Live Mode: Matte Obsidian Editorial Panel + Situational Semantic Accent (38%)
@@ -374,16 +480,15 @@ struct ContentView: View {
         let copy = liveHeroCopy
         let badge = liveStatusBadge
         let meta = liveMetadataLine
-        let showingSceneQA = cam.isSceneQALoading || cam.latestSceneQAAnswer != nil
+        let qa = cam.sceneQAState
+        let showingSceneQA = qa.isListening || qa.isLoading || qa.latestAnswer != nil
 
         VStack(alignment: .leading, spacing: 0) {
-            // Situational top accent hairline (1pt quiet emerald in calm, 1.5pt amber/coral when active)
             Rectangle()
                 .fill(tone.accent.opacity(tone.topLineOpacity))
                 .frame(height: tone.topLineHeight)
 
             ZStack(alignment: .top) {
-                // Subtle ambient top wash fading cleanly into deep matte obsidian (#09090B)
                 LinearGradient(
                     colors: [tone.accent.opacity(tone.ambientWashOpacity), .clear],
                     startPoint: .top,
@@ -486,11 +591,13 @@ struct ContentView: View {
     // MARK: - OCR Mode: Cohesive Pure Monochrome Reader (72%)
     @ViewBuilder
     private func ocrBottomPanel(width: CGFloat, height: CGFloat, safeBottom: CGFloat) -> some View {
-        let hasText = (cam.latestDetectedText?.isEmpty == false)
+        let ocr = cam.textState
+        let qa = cam.sceneQAState
+        let hasText = (ocr.detectedText?.isEmpty == false)
         let mainOCRText: String = {
             if cam.isCameraDenied { return cam.cameraAccessMessage }
             if let stop = cam.cameraStopMessage { return stop }
-            return hasText ? (cam.latestDetectedText ?? "") : cam.liveOCRStatus.rawValue
+            return hasText ? (ocr.detectedText ?? "") : ocr.status.rawValue
         }()
 
         VStack(alignment: .leading, spacing: 0) {
@@ -568,7 +675,7 @@ struct ContentView: View {
                                 cam.requestSceneDescription()
                             }
 
-                        if cam.isSceneQALoading || cam.latestSceneQAAnswer != nil {
+                        if qa.isListening || qa.isLoading || qa.latestAnswer != nil {
                             sceneQAResultCard
                         }
 
@@ -591,9 +698,10 @@ struct ContentView: View {
         .background(MonoTheme.obsidian, ignoresSafeAreaEdges: .bottom)
     }
 
-    // MARK: - Minimal Hairline Bottom Bar (`보행` · `문자` + `질문` Capsule — Always Pure Monochrome)
+    // MARK: - Minimal Hairline Bottom Bar (`보행` · `문자` + `질문` PTT/Tap Capsule — Always Pure Monochrome)
     private func bottomNavigationBar(safeBottom: CGFloat) -> some View {
-        VStack(spacing: 0) {
+        let qa = cam.sceneQAState
+        return VStack(spacing: 0) {
             Rectangle()
                 .fill(MonoTheme.hairline)
                 .frame(height: 1)
@@ -606,34 +714,25 @@ struct ContentView: View {
 
                 Spacer(minLength: 12)
 
-                Button {
-                    cam.requestSceneDescription()
-                } label: {
-                    HStack(spacing: 6) {
-                        if cam.isSceneQALoading {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(MonoTheme.pureWhite)
-                        } else {
-                            Image(systemName: "waveform")
-                                .font(.system(size: 13, weight: .semibold))
-                        }
-                        Text(cam.isSceneQALoading ? "분석 중" : "질문")
-                            .font(.system(size: 14, weight: .medium))
+                VoiceAskCapsuleButton(
+                    isListening: qa.isListening,
+                    isLoading: qa.isLoading,
+                    onShortTap: {
+                        cam.requestSceneDescription()
+                    },
+                    onTapWhileListening: {
+                        cam.finishVoiceQuestion()
+                    },
+                    onHoldBegan: {
+                        cam.beginVoiceQuestion(isHoldingButton: true)
+                    },
+                    onHoldEnded: {
+                        cam.endVoiceQuestionHold()
+                    },
+                    onStartHandsFree: {
+                        cam.beginVoiceQuestion(isHoldingButton: false)
                     }
-                    .foregroundStyle(MonoTheme.pureWhite)
-                    .padding(.horizontal, 14)
-                    .frame(height: 36)
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(MonoTheme.capsuleBorder, lineWidth: 1)
-                    )
-                    .frame(minHeight: 48)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(MonoPressButtonStyle())
-                .accessibilityLabel("AI 장면 설명 듣기")
-                .accessibilityHint("현재 앞 장면과 표지판 글자를 분석해 음성으로 설명합니다. 화면 어디든 길게 눌러도 실행됩니다.")
+                )
             }
             .padding(.horizontal, 24)
             .padding(.top, 6)
@@ -688,67 +787,133 @@ struct ContentView: View {
         .accessibilityHint("설정 앱에서 길눈의 카메라 권한을 켤 수 있습니다.")
     }
 
-    // MARK: - Monochrome AI Scene Description Drawer
+    // MARK: - Monochrome AI Scene Description & Live Voice Transcript Drawer
     @ViewBuilder
     private var sceneQAResultCard: some View {
+        let qa = cam.sceneQAState
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text(cam.isSceneQALoading ? "장면 분석 중" : "장면 설명 · \(cam.sceneQAConnectionBadge)")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(MonoTheme.secondaryInk)
+            if qa.isListening {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(MonoTheme.pureWhite)
+                        .frame(width: 7, height: 7)
 
-                Spacer()
+                    Text("음성 질문 듣는 중 · 말씀 후 손을 떼세요")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(MonoTheme.pureWhite)
 
-                if !cam.isSceneQALoading, cam.latestSceneQAAnswer != nil {
+                    Spacer()
+
                     Button {
-                        cam.repeatSceneDescription()
+                        cam.finishVoiceQuestion()
                     } label: {
-                        Image(systemName: "speaker.wave.2")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(MonoTheme.pureWhite)
-                            .frame(width: 34, height: 34)
-                            .contentShape(Rectangle())
+                        Text("전송")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(MonoTheme.obsidian)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(MonoTheme.pureWhite, in: Capsule())
                     }
                     .buttonStyle(MonoPressButtonStyle())
-                    .accessibilityLabel("AI 장면 설명 다시 듣기")
+                    .accessibilityLabel("음성 질문 지금 전송")
 
                     Button {
-                        cam.dismissSceneDescription()
+                        cam.cancelVoiceQuestion()
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(MonoTheme.secondaryInk)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 32, height: 32)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(MonoPressButtonStyle())
-                    .accessibilityLabel("AI 장면 설명 닫기")
+                    .accessibilityLabel("음성 질문 취소")
                 }
-            }
 
-            Text(cam.isSceneQALoading ? "앞 장면을 읽고 있습니다…" : (cam.latestSceneQAAnswer ?? ""))
-                .font(.system(size: 15, weight: .medium))
-                .lineSpacing(3)
-                .foregroundStyle(MonoTheme.pureWhite)
-                .fixedSize(horizontal: false, vertical: true)
+                Text(qa.liveTranscript.isEmpty ? "무엇이 궁금하신지 말씀해 주세요…" : "“\(qa.liveTranscript)”")
+                    .font(.system(size: 17, weight: .semibold))
+                    .lineSpacing(3)
+                    .foregroundStyle(qa.liveTranscript.isEmpty ? MonoTheme.subheadlineInk : MonoTheme.pureWhite)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 2)
+            } else {
+                HStack(spacing: 8) {
+                    Text(qa.isLoading ? "장면 분석 중" : "장면 답변 · \(qa.connectionBadge)")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(MonoTheme.secondaryInk)
 
-            if !cam.isSceneQALoading, cam.isSceneQASetupRecommended {
-                Button {
-                    cam.isSceneQASettingsPresented = true
-                } label: {
-                    HStack(spacing: 6) {
-                        Text("개인 Gemini 키 연결")
-                            .font(.system(size: 13, weight: .medium))
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
+                    Spacer()
+
+                    if !qa.isLoading, qa.latestAnswer != nil {
+                        Button {
+                            cam.beginVoiceQuestion(isHoldingButton: false)
+                        } label: {
+                            Image(systemName: "mic")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(MonoTheme.pureWhite)
+                                .frame(width: 34, height: 34)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(MonoPressButtonStyle())
+                        .accessibilityLabel("음성으로 추가 질문하기")
+
+                        Button {
+                            cam.repeatSceneDescription()
+                        } label: {
+                            Image(systemName: "speaker.wave.2")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(MonoTheme.pureWhite)
+                                .frame(width: 34, height: 34)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(MonoPressButtonStyle())
+                        .accessibilityLabel("AI 장면 설명 다시 듣기")
+
+                        Button {
+                            cam.dismissSceneDescription()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(MonoTheme.secondaryInk)
+                                .frame(width: 34, height: 34)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(MonoPressButtonStyle())
+                        .accessibilityLabel("AI 장면 설명 닫기")
                     }
-                    .foregroundStyle(MonoTheme.subheadlineInk)
-                    .padding(.top, 4)
-                    .frame(minHeight: 34)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(MonoPressButtonStyle())
+
+                if let asked = qa.lastAskedQuestion, !asked.isEmpty {
+                    Text("질문 · “\(asked)”")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(MonoTheme.subheadlineInk)
+                        .lineLimit(2)
+                }
+
+                Text(qa.isLoading ? "앞 장면을 읽고 있습니다…" : (qa.latestAnswer ?? ""))
+                    .font(.system(size: 15, weight: .medium))
+                    .lineSpacing(3)
+                    .foregroundStyle(MonoTheme.pureWhite)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if !qa.isLoading, qa.isSetupRecommended {
+                    Button {
+                        cam.isSceneQASettingsPresented = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("개인 Gemini 키 연결")
+                                .font(.system(size: 13, weight: .medium))
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(MonoTheme.subheadlineInk)
+                        .padding(.top, 4)
+                        .frame(minHeight: 34)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(MonoPressButtonStyle())
+                }
             }
         }
         .padding(14)
@@ -759,7 +924,7 @@ struct ContentView: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(MonoTheme.hairline, lineWidth: 1)
+                .strokeBorder(qa.isListening ? MonoTheme.pureWhite.opacity(0.42) : MonoTheme.hairline, lineWidth: 1)
         )
     }
 
@@ -771,7 +936,7 @@ struct ContentView: View {
         if cam.cameraStopMessage != nil {
             return "일시 정지"
         }
-        return GuidanceDecisionCopy.badge(for: cam.liveDecision)
+        return GuidanceDecisionCopy.badge(for: cam.liveState.decision)
     }
 
     private var liveMetadataLine: String {
@@ -781,8 +946,8 @@ struct ContentView: View {
         if cam.cameraStopMessage != nil {
             return "카메라 세션 대기 중"
         }
-        let base = GuidanceDecisionCopy.metadata(for: cam.liveDecision)
-        if cam.performanceLevel == .critical, cam.liveDecision.tone == .calm {
+        let base = GuidanceDecisionCopy.metadata(for: cam.liveState.decision)
+        if cam.performanceLevel == .critical, cam.liveState.decision.tone == .calm {
             return "\(base) · 발열 절전"
         }
         return base
@@ -799,13 +964,12 @@ struct ContentView: View {
             return ("카메라가 잠시 멈췄습니다", stop)
         }
 
-        let decision = cam.liveDecision
+        let decision = cam.liveState.decision
         let headline = GuidanceDecisionCopy.headline(for: decision)
-        let guide = cam.latestGuide.trimmingCharacters(in: .whitespacesAndNewlines)
+        let guide = cam.liveState.guideText.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasLiveExplanation = !guide.isEmpty && !guide.hasPrefix("실시간 보행 안내")
 
         if decision.tone == .calm {
-            // Keep clear-path state tranquil; only show supplementary braille guide if one was just spoken.
             return (headline, hasLiveExplanation ? guide : "")
         }
 
@@ -813,6 +977,114 @@ struct ContentView: View {
             return (headline, guide)
         }
         return (headline, GuidanceDecisionCopy.steadyDetail(for: decision))
+    }
+}
+
+// MARK: - Dual Tap (Instant Summary) + Hold-to-Talk (Spoken Question) Monochrome Capsule
+private struct VoiceAskCapsuleButton: View {
+    let isListening: Bool
+    let isLoading: Bool
+    let onShortTap: () -> Void
+    let onTapWhileListening: () -> Void
+    let onHoldBegan: () -> Void
+    let onHoldEnded: () -> Void
+    let onStartHandsFree: () -> Void
+
+    @State private var isTouching = false
+    @State private var didTriggerHold = false
+    @State private var holdTimerTask: Task<Void, Never>?
+
+    private static let holdThresholdNanoseconds: UInt64 = 320_000_000 // 0.32s
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if isLoading {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(MonoTheme.pureWhite)
+            } else if isListening {
+                Image(systemName: "mic.fill")
+                    .font(.system(size: 12, weight: .bold))
+            } else {
+                Image(systemName: "waveform")
+                    .font(.system(size: 13, weight: .semibold))
+            }
+
+            Text(buttonTitle)
+                .font(.system(size: 14, weight: isListening ? .bold : .medium))
+        }
+        .foregroundStyle(isListening ? MonoTheme.obsidian : MonoTheme.pureWhite)
+        .padding(.horizontal, 14)
+        .frame(height: 36)
+        .background(
+            Capsule()
+                .fill(isListening ? MonoTheme.pureWhite : Color.clear)
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(isListening ? MonoTheme.pureWhite : MonoTheme.capsuleBorder, lineWidth: 1)
+        )
+        .frame(minHeight: 48)
+        .contentShape(Rectangle())
+        .scaleEffect(isTouching ? 0.95 : 1.0)
+        .opacity(isTouching && !isListening ? 0.76 : 1.0)
+        .animation(.easeOut(duration: 0.10), value: isTouching)
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    guard !isTouching else { return }
+                    isTouching = true
+                    didTriggerHold = false
+                    guard !isListening, !isLoading else { return }
+                    holdTimerTask?.cancel()
+                    holdTimerTask = Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: Self.holdThresholdNanoseconds)
+                        guard !Task.isCancelled, isTouching else { return }
+                        didTriggerHold = true
+                        onHoldBegan()
+                    }
+                }
+                .onEnded { _ in
+                    holdTimerTask?.cancel()
+                    holdTimerTask = nil
+                    let triggeredHold = didTriggerHold
+                    isTouching = false
+                    didTriggerHold = false
+
+                    if triggeredHold {
+                        onHoldEnded()
+                    } else if isListening {
+                        onTapWhileListening()
+                    } else {
+                        onShortTap()
+                    }
+                }
+        )
+        .onDisappear {
+            holdTimerTask?.cancel()
+            holdTimerTask = nil
+            isTouching = false
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(isListening ? "음성 질문 듣는 중, 탭하여 전송" : "질문 및 앞 장면 설명")
+        .accessibilityHint("짧게 두 번 탭하면 앞 장면을 바로 요약하고, 로터 동작의 음성으로 질문하기를 선택하거나 길게 누르면 말로 질문할 수 있습니다.")
+        .accessibilityAction {
+            if isListening {
+                onTapWhileListening()
+            } else {
+                onShortTap()
+            }
+        }
+        .accessibilityAction(named: "음성으로 질문하기") {
+            onStartHandsFree()
+        }
+    }
+
+    private var buttonTitle: String {
+        if isLoading { return "분석 중" }
+        if isListening { return "듣는 중" }
+        return "질문"
     }
 }
 

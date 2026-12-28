@@ -1,6 +1,6 @@
 import Foundation
 
-final class DuplicateTextSuppressor {
+nonisolated final class DuplicateTextSuppressor {
     private var lastNormalizedText = ""
     private var lastSpokenDate: Date = .distantPast
     private let cooldown: TimeInterval = 8.0

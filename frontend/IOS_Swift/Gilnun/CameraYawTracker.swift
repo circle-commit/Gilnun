@@ -9,7 +9,7 @@ import Foundation
 /// above turns the camera left, so the right-positive yaw rate is rotationRate . gravity / |gravity|.
 /// Read with the frame's capture time: interpolated between the two samples around it, or
 /// carried on at the last rate for at most `maxExtrapolation` past the newest sample.
-nonisolated final class CameraYawTracker {
+nonisolated final class CameraYawTracker: @unchecked Sendable {
     private var samples: [(time: Double, yaw: Double, rate: Double)] = []
     private let keep = 2.0
     private let maxExtrapolation = 0.15

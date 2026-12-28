@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-struct TextStabilityDecision {
+nonisolated struct TextStabilityDecision {
     let status: LiveOCRStatus
     let shouldRunFullOCR: Bool
     /// Spoken help for aiming the camera, already spaced out; nil when nothing should be said.
@@ -9,7 +9,7 @@ struct TextStabilityDecision {
 }
 
 /// Tells users who cannot see the screen how to move the phone so the text fits the frame.
-enum TextAimingHint: String {
+nonisolated enum TextAimingHint: String {
     case moveLeft = "휴대폰을 왼쪽으로 조금 옮겨 주세요."
     case moveRight = "휴대폰을 오른쪽으로 조금 옮겨 주세요."
     case moveUp = "휴대폰을 위쪽으로 조금 옮겨 주세요."
@@ -19,7 +19,7 @@ enum TextAimingHint: String {
     case glare = "빛이 반사돼요. 휴대폰을 조금 기울여 주세요."
 }
 
-final class TextStabilityTracker {
+nonisolated final class TextStabilityTracker {
     private var detectedStartDate: Date?
     private var stableStartDate: Date?
     private var smoothedRegion: CGRect?

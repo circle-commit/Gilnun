@@ -97,7 +97,7 @@ nonisolated struct GuidanceDecisionInput {
     var voiceUrgency: RiskLevel = .low
 }
 
-extension GuidanceDecisionInput {
+nonisolated extension GuidanceDecisionInput {
     /// The decision input for one analyzed live frame plus the tracked crosswalk signal.
     init(result: LiveSceneResult, signal: PedestrianSignalVisualState?) {
         self.init(

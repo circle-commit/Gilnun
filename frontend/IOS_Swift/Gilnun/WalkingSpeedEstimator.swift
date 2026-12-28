@@ -7,7 +7,7 @@ import Foundation
 /// a fixed step length, short on purpose so the speed errs low (toward the plain growth test);
 /// lag: three steps (about 1.2 s) after starting to walk, `maxStepInterval` after stopping.
 /// Port of `vision/walking_speed.py`; keep the two identical.
-nonisolated final class WalkingSpeedEstimator {
+nonisolated final class WalkingSpeedEstimator: @unchecked Sendable {
     /// Short on purpose: a cautious walker with a cane steps about 0.5 m. Reading the speed too
     /// high would take real movers for things the user walks toward; too low only keeps today's
     /// flags.

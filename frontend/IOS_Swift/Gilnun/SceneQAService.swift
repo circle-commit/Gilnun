@@ -5,6 +5,9 @@ import ImageIO
 import Security
 import UniformTypeIdentifiers
 import Vision
+#if canImport(FoundationModels)
+import FoundationModels
+#endif
 
 /// Secure Keychain + UserDefaults configuration store for on-demand Gemini scene descriptions.
 ///
@@ -355,6 +358,257 @@ nonisolated enum OnDeviceSceneSummarizer {
         }
 
         return sentences.joined(separator: " ")
+    }
+
+    // MARK: - Question-Aware On-Device Answering (Works 100% Offline Without API Key)
+
+    nonisolated enum QuestionIntent: Equatable, Sendable {
+        case signal
+        case textOrSign
+        case clearPathOrDirection
+        case braille
+        case dropOffOrStairs
+        case specificObject(targetKorean: String, labels: [String])
+        case general
+    }
+
+    private static let targetSynonyms: [(keywords: [String], koreanName: String, labels: [String])] = [
+        (["의자", "벤치", "앉을"], "벤치나 의자", ["bench", "chair"]),
+        (["테이블", "책상", "식탁"], "테이블", ["table"]),
+        (["볼라드", "차단봉", "말뚝"], "볼라드", ["bollard"]),
+        (["바리케이드", "펜스", "공사"], "바리케이드", ["barricade", "traffic_cone"]),
+        (["라바콘", "고깔", "삼각뿔"], "라바콘", ["traffic_cone"]),
+        (["쓰레기통", "휴지통"], "쓰레기통", ["trash_bin"]),
+        (["쓰레기"], "쓰레기", ["trash"]),
+        (["입간판"], "입간판", ["movable_signage"]),
+        (["화분"], "화분", ["potted_plant"]),
+        (["기둥", "전봇대", "가로등"], "기둥", ["pole"]),
+        (["나무", "가로수"], "나무", ["tree_trunk"]),
+        (["자전거"], "자전거", ["bicycle"]),
+        (["오토바이", "배달"], "오토바이", ["motorcycle"]),
+        (["킥보드"], "전동 킥보드", ["scooter"]),
+        (["휠체어"], "휠체어", ["wheelchair"]),
+        (["유모차"], "유모차", ["stroller"]),
+        (["강아지", "개"], "강아지", ["dog"]),
+        (["버스", "정류장"], "버스나 정류장", ["bus", "stop"]),
+        (["트럭"], "트럭", ["truck"]),
+        (["차량", "자동차", "차가", "차 있"], "차량", ["car", "truck", "bus"]),
+        (["사람", "보행자"], "사람", ["person"]),
+    ]
+
+    static func classifyIntent(for rawQuestion: String?) -> QuestionIntent {
+        guard let rawQuestion else { return .general }
+        let q = rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return .general }
+
+        if ["신호등", "신호", "무슨 불", "초록불", "빨간불", "파란불", "횡단보도", "건너도"].contains(where: { q.contains($0) }) {
+            return .signal
+        }
+        if ["점자", "유도블록", "노란 블록"].contains(where: { q.contains($0) }) {
+            return .braille
+        }
+        if ["계단", "단차", "내리막", "턱"].contains(where: { q.contains($0) }) {
+            return .dropOffOrStairs
+        }
+        if ["글자", "글씨", "적혀", "적힌", "써 있", "써있", "쓰여", "읽어", "간판", "표지판", "메뉴", "가게", "상호", "이름", "약봉지", "몇 번"].contains(where: { q.contains($0) }) {
+            return .textOrSign
+        }
+        for entry in targetSynonyms {
+            if entry.keywords.contains(where: { q.contains($0) }) {
+                return .specificObject(targetKorean: entry.koreanName, labels: entry.labels)
+            }
+        }
+        if ["어느 쪽", "어디로", "비어", "열려", "지나갈", "통로", "비켜", "몇 미터", "거리", "갈 수 있", "막혀", "앞길"].contains(where: { q.contains($0) }) {
+            return .clearPathOrDirection
+        }
+        return .general
+    }
+
+    static func answerQuestion(
+        question: String?,
+        detections: [SceneDetection],
+        signalState: PedestrianSignalVisualState? = nil,
+        dropOff: GroundDropOff? = nil,
+        corridorProfile: DepthCorridorProfile? = nil,
+        hasBraille: Bool = false,
+        signTexts: [String] = [],
+        includeSetupTip: Bool = false
+    ) -> String {
+        let intent = classifyIntent(for: question)
+        switch intent {
+        case .signal:
+            if let signalState {
+                switch signalState {
+                case .red:
+                    return "전방 보행 신호등은 지금 빨간불이에요. 건너지 말고 기다려 주세요."
+                case .flashingGreen:
+                    return "보행 신호등 초록불이 깜빡이고 있어요. 무리해서 건너지 말고 다음 신호를 기다려 주세요."
+                case .freshGreen:
+                    return "보행 신호등이 초록불로 켜져 있어요. 좌우 차 소리를 확인하고 건너세요."
+                case .midPhaseGreen:
+                    return "지금 초록불이지만 언제 켜졌는지 알 수 없어요. 다음 초록불에 건너는 것이 더 안전해요."
+                }
+            }
+            if detections.contains(where: { $0.label == "traffic_light" }) {
+                return "전방에 신호등은 보이지만 보행자 신호 불빛이 뚜렷하지 않아요. 정면으로 조금만 더 비춰 주세요."
+            }
+            return "현재 카메라 화면에서는 보행 신호등이 감지되지 않았어요. 횡단보도 맞은편 쪽으로 카메라를 들어 주세요."
+
+        case .textOrSign:
+            let cleanSigns = signTexts
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .prefix(6)
+            if !cleanSigns.isEmpty {
+                return "화면에서 읽힌 글자는 '\(cleanSigns.joined(separator: ", "))' 입니다."
+            }
+            return "현재 화면에서 뚜렷하게 읽히는 글자를 찾지 못했어요. 간판이나 글씨 쪽으로 카메라를 조금 더 가까이 맞춰 주세요."
+
+        case .braille:
+            if hasBraille {
+                return "네, 현재 전방 바닥에 점자 유도블록이 감지되고 있어요."
+            }
+            return "현재 카메라 화면에서는 바닥 점자블록이 보이지 않아요. 카메라를 바닥 쪽으로 살짝만 내려 확인해 보세요."
+
+        case .dropOffOrStairs:
+            if let dropOff {
+                let noun = dropOff.kind == .stairsDown ? "내려가는 계단" : "단차"
+                return String(format: "전방 약 %.1f미터 앞에 %@ 구간이 감지돼요. 발밑을 꼭 주의해 주세요.", dropOff.distance, noun)
+            }
+            return "현재 전방에서는 뚜렷한 내리막 계단이나 단차가 감지되지 않았어요. 그래도 지팡이나 발끝으로 함께 확인해 주세요."
+
+        case .specificObject(let targetKorean, let labels):
+            let labelSet = Set(labels)
+            let matches = detections.filter { labelSet.contains($0.label) }
+            let josa = subjectParticle(for: targetKorean)
+            if let top = matches.first {
+                let distPart: String
+                if let meters = top.distanceMeters, meters > 0.2, meters < 12.0 {
+                    distPart = String(format: " 약 %.1f미터 부근에", meters)
+                } else {
+                    distPart = "에"
+                }
+                let extraCount = matches.count - 1
+                let countNote = extraCount > 0 ? " 외 \(extraCount)개 더" : ""
+                return "\(top.position.koreanName)\(distPart) \(top.koreanLabel)\(countNote)\(subjectParticle(for: extraCount > 0 ? "개" : top.koreanLabel)) 감지돼요."
+            }
+            return "현재 카메라 화면에서는 \(targetKorean)\(josa) 감지되지 않았어요."
+
+        case .clearPathOrDirection:
+            var parts: [String] = []
+            if let dropOff {
+                parts.append(String(format: "전방 약 %.1f미터 앞에 %@ 구간이 있어요.", dropOff.distance, dropOff.heroHeadline))
+            }
+            if let top = detections.first {
+                if let meters = top.distanceMeters, meters > 0.2, meters < 12.0 {
+                    parts.append(String(format: "%@ 약 %.1f미터에 %@%@", top.position.koreanName, meters, top.koreanLabel, subjectParticle(for: top.koreanLabel)) + " 있어요.")
+                } else {
+                    parts.append("\(top.position.koreanName)에 \(top.koreanLabel)\(subjectParticle(for: top.koreanLabel)) 있어요.")
+                }
+            }
+            if let profile = corridorProfile {
+                switch profile.safeBypass {
+                case .left:
+                    parts.append(String(format: "왼쪽 통로가 약 %.1f미터 열려 있으니 왼편으로 비켜 걸으시면 돼요.", profile.leftClearMeters))
+                case .right:
+                    parts.append(String(format: "오른쪽 통로가 약 %.1f미터 열려 있으니 오른편으로 비켜 걸으시면 돼요.", profile.rightClearMeters))
+                case .blocked:
+                    parts.append(String(format: "전방 여유 거리가 약 %.1f미터로 좁으니 잠시 멈추거나 천천히 확인해 주세요.", profile.centerClearMeters))
+                case .straight:
+                    parts.append(String(format: "정면 통로가 약 %.1f미터 이상 열려 있어 그대로 이동하실 수 있어요.", profile.centerClearMeters))
+                }
+            } else if parts.isEmpty {
+                parts.append("현재 전방에 감지된 장애물이 없어 앞길이 비어 있는 것으로 보여요.")
+            }
+            return parts.joined(separator: " ")
+
+        case .general:
+            return summarize(
+                detections: detections,
+                signalState: signalState,
+                dropOff: dropOff,
+                hasBraille: hasBraille,
+                signTexts: signTexts,
+                includeSetupTip: includeSetupTip
+            )
+        }
+    }
+
+    /// Answers a user's spoken or default scene query offline, leveraging Apple On-Device
+    /// `FoundationModels` (`iOS 26+`) for open-ended questions when available and deterministic
+    /// sensor-grounded answers for specific safety/OCR intents.
+    static func answerOfflineAsync(
+        question: String?,
+        detections: [SceneDetection],
+        signalState: PedestrianSignalVisualState? = nil,
+        dropOff: GroundDropOff? = nil,
+        corridorProfile: DepthCorridorProfile? = nil,
+        hasBraille: Bool = false,
+        signTexts: [String] = [],
+        includeSetupTip: Bool = false
+    ) async -> String {
+        let deterministic = answerQuestion(
+            question: question,
+            detections: detections,
+            signalState: signalState,
+            dropOff: dropOff,
+            corridorProfile: corridorProfile,
+            hasBraille: hasBraille,
+            signTexts: signTexts,
+            includeSetupTip: includeSetupTip
+        )
+
+        // Specific safety/OCR/signal intents already have exact, hallucination-free sensor answers;
+        // for open-ended spoken questions on iOS 26+ devices, synthesize a concise answer via Apple LLM.
+        guard let trimmedQ = question?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmedQ.isEmpty,
+              classifyIntent(for: trimmedQ) == .general else {
+            return deterministic
+        }
+
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, macOS 26.0, *), SystemLanguageModel.default.isAvailable {
+            let instructions = """
+            당신은 시각장애인 보행 보조 앱 '길눈'입니다. 주어진 기기 센서 데이터(감지 물체, 신호등, 단차, 통로 여유 거리, 화면 인식 글자)에 있는 사실만 사용해서 사용자의 질문에 1~2문장의 자연스러운 한국어 존댓말로 답하세요. 센서 데이터에 없는 내용은 추측하지 말고 보이지 않는다고 솔직히 안내하세요. 마크다운 기호는 절대 쓰지 마세요.
+            """
+            let prompt = """
+            센서 요약: \(deterministic)
+            사용자 질문: \(trimmedQ)
+            """
+            let generated: String? = await withTaskGroup(of: String??.self) { group in
+                group.addTask {
+                    let session = LanguageModelSession(instructions: instructions)
+                    return try? await session.respond(to: prompt).content
+                }
+                group.addTask {
+                    try? await Task.sleep(nanoseconds: 2_200_000_000)
+                    return .some(nil)
+                }
+                let first = await group.next() ?? nil
+                group.cancelAll()
+                return first ?? nil
+            }
+            if let generated {
+                let cleaned = SceneQAClient.cleanSpokenKorean(generated)
+                if cleaned.count >= 8 {
+                    return includeSetupTip
+                        ? "\(cleaned) 더 자세한 Gemini AI 장면 설명을 쓰려면 우측 상단 설정 버튼에서 무료 API 키를 연결해 주세요."
+                        : cleaned
+                }
+            }
+        }
+        #endif
+
+        return deterministic
+    }
+
+    private static func subjectParticle(for word: String) -> String {
+        guard let scalar = word.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.last else {
+            return "이"
+        }
+        let v = scalar.value
+        guard v >= 0xAC00 && v <= 0xD7A3 else { return "가" }
+        return ((v - 0xAC00) % 28 == 0) ? "가" : "이"
     }
 }
 

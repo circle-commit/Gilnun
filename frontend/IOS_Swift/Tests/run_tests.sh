@@ -40,7 +40,14 @@ xcrun swiftc -swift-version 5 -default-isolation MainActor -O \
     "$APP_DIR/SpatialAudio.swift" \
     "$APP_DIR/ShortcutRouter.swift" \
     "$APP_DIR/SceneQAService.swift" \
+    "$APP_DIR/VoiceQuestionRecognizer.swift" \
     "$APP_DIR/LiveOCRStatus.swift" \
+    "$APP_DIR/LiveUIState.swift" \
+    "$APP_DIR/DebugTraceRecorder.swift" \
+    "$APP_DIR/FieldFeedbackRecorder.swift" \
+    "$APP_DIR/LivePerceptionPipeline.swift" \
+    "$APP_DIR/TextReadingCoordinator.swift" \
+    "$APP_DIR/SceneQACoordinator.swift" \
     "$APP_DIR/OCRFrameAnalyzer.swift" \
     "$APP_DIR/TextStabilityTracker.swift" \
     "$APP_DIR/DuplicateTextSuppressor.swift" \
@@ -63,6 +70,7 @@ xcrun swiftc -swift-version 5 -default-isolation MainActor -O \
     "$TESTS_DIR/MonocularDepthAndNLGTests.swift" \
     "$TESTS_DIR/GuidanceDecisionTests.swift" \
     "$TESTS_DIR/PerformanceGovernorTests.swift" \
+    "$TESTS_DIR/FieldFeedbackAndPipelineTests.swift" \
     "$TESTS_DIR/main.swift" \
     -o "$WORK_DIR/GilnunTests"
 

@@ -52,6 +52,17 @@ xcrun simctl boot "$SIM_UDID" 2>/dev/null || true
 xcrun simctl bootstatus "$SIM_UDID" -b
 
 DERIVED_DATA="${TMPDIR:-/tmp}/GilnunSimDerivedData"
+APP_PATH="$DERIVED_DATA/Build/Products/Debug-iphonesimulator/Gilnun.app"
+# macOS's nightly TMPDIR cleaner can purge untouched weight.bin files inside cached .mlmodelc bundles
+# without touching the parent directory timestamp; evict incomplete .mlmodelc outputs before building.
+if [ -d "$APP_PATH" ]; then
+    if [ ! -f "$APP_PATH/BrailleBlockModel.mlmodelc/weights/weight.bin" ] \
+        || [ ! -f "$APP_PATH/MonocularDepth.mlmodelc/weights/weight.bin" ] \
+        || [ ! -f "$APP_PATH/SidewalkDetector.mlmodelc/model0/weights/weight.bin" ]; then
+        rm -rf "$DERIVED_DATA"
+    fi
+fi
+
 xcodebuild build \
     -project "$REPO_ROOT/frontend/IOS_Swift/Gilnun.xcodeproj" \
     -scheme Gilnun \
@@ -60,8 +71,6 @@ xcodebuild build \
     -derivedDataPath "$DERIVED_DATA" \
     CODE_SIGNING_ALLOWED=NO \
     -quiet
-
-APP_PATH="$DERIVED_DATA/Build/Products/Debug-iphonesimulator/Gilnun.app"
 xcrun simctl install "$SIM_UDID" "$APP_PATH"
 xcrun simctl terminate "$SIM_UDID" com.minhui.Gilnun 2>/dev/null || true
 
@@ -98,6 +107,16 @@ xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/sim_screen_4_red_signal.png"
 xcrun simctl openurl "$SIM_UDID" "gilnun://describe"
 sleep 1.5
 xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/sim_screen_5_ai_scene.png"
+
+# Verify custom spoken question Q&A (`질문 · "신호등 무슨 불이야"`)
+xcrun simctl openurl "$SIM_UDID" "gilnun://ask?q=%EC%8B%A0%ED%98%B8%EB%93%B1%20%EB%AC%B4%EC%8A%A8%20%EB%B6%88%EC%9D%B4%EC%95%BC"
+sleep 1.4
+xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/sim_screen_7_voice_question.png"
+
+# Verify 1-tap 3-second field false-positive / false-negative capture & tag pill bar
+xcrun simctl openurl "$SIM_UDID" "gilnun://report"
+sleep 1.0
+xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/sim_screen_6_field_report.png"
 
 LOG_FILE="$OUT_DIR/simulator_console.log"
 xcrun simctl spawn "$SIM_UDID" log show --last 25s --style compact --predicate 'process == "Gilnun"' 2>/dev/null \
