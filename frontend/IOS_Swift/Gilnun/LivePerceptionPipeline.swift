@@ -8,9 +8,22 @@ nonisolated struct LiveFrameCommit: @unchecked Sendable {
     let speechToken: SceneAnalyzer.SpeechToken?
     let brailleCommit: BrailleBlockTracker.Commit?
     let signalCommit: PedestrianSignalTracker.Commit?
+    let viewHealthCommit: CameraViewHealthMonitor.Commit?
+
+    init(
+        speechToken: SceneAnalyzer.SpeechToken?,
+        brailleCommit: BrailleBlockTracker.Commit?,
+        signalCommit: PedestrianSignalTracker.Commit?,
+        viewHealthCommit: CameraViewHealthMonitor.Commit? = nil
+    ) {
+        self.speechToken = speechToken
+        self.brailleCommit = brailleCommit
+        self.signalCommit = signalCommit
+        self.viewHealthCommit = viewHealthCommit
+    }
 
     var isEmpty: Bool {
-        speechToken == nil && brailleCommit == nil && signalCommit == nil
+        speechToken == nil && brailleCommit == nil && signalCommit == nil && viewHealthCommit == nil
     }
 }
 
@@ -57,6 +70,7 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
     private var latestBrailleMask: BrailleMask = .empty
     private let brailleTracker = BrailleBlockTracker()
     private let signalTracker = PedestrianSignalTracker()
+    private let viewHealthMonitor = CameraViewHealthMonitor()
     private var hazardHapticPolicy = LiveHazardHapticPolicy()
     private var decisionStabilizer = GuidanceDecisionStabilizer()
 
@@ -104,6 +118,7 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
         brailleTracker.reset()
         latestBrailleMask = .empty
         signalTracker.reset()
+        viewHealthMonitor.reset()
         hazardHapticPolicy.reset()
         decisionStabilizer.reset()
         latestMonocularField = nil
@@ -120,6 +135,7 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
         brailleTracker.reset()
         latestBrailleMask = .empty
         signalTracker.reset()
+        viewHealthMonitor.reset()
         hazardHapticPolicy.reset()
         decisionStabilizer.reset()
         lastSignalRect = nil
@@ -130,6 +146,7 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
         sceneAnalyzer.reset()
         brailleTracker.reset()
         latestBrailleMask = .empty
+        viewHealthMonitor.reset()
         decisionStabilizer.reset()
     }
 
@@ -142,6 +159,9 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
         }
         if let signalCommit = commit.signalCommit {
             signalTracker.rollback(signalCommit)
+        }
+        if let viewHealthCommit = commit.viewHealthCommit {
+            viewHealthMonitor.rollback(viewHealthCommit)
         }
     }
 
@@ -205,6 +225,13 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
 
         let rawLiDAR = depthData.flatMap { DepthMap(depthData: $0, horizontalFieldOfView: depthFieldOfView) }
         let hasHardwareLiDAR = (rawLiDAR != nil)
+        let frameMetrics = CameraFrameQualityMetrics.sample(pixelBuffer: pixelBuffer)
+        let hasOpenLiDAR = CameraFrameQualityMetrics.hasOpenHardwareLiDARView(rawLiDAR)
+        let isFrameOccluded = frameMetrics?.isLikelyLensCovered(
+            hasDetections: !detections.isEmpty,
+            hasOpenLiDAR: hasOpenLiDAR
+        ) ?? false
+
         if let rawLiDAR, !loggedFirstDepthFrame {
             loggedFirstDepthFrame = true
             let center = BoundingBox(
@@ -219,8 +246,12 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
         }
 
         // Scale ANE Monocular Depth (`Depth Anything V2 Small`) according to `PerformanceGovernor`.
+        // Skip monocular depth on covered/occluded frames so normalized uniform disparity cannot
+        // hallucinate a fake wall barrier while the phone is covered by a finger or inside a pocket.
         liveFrameCounter &+= 1
-        if let depthStride = budget.monocularDepthStride {
+        if isFrameOccluded {
+            latestMonocularField = nil
+        } else if let depthStride = budget.monocularDepthStride {
             if latestMonocularField == nil || (liveFrameCounter - 1) % depthStride == 0 {
                 if let mono = loadMonocularDepthIfNeeded(),
                    let estimated = try? mono.estimate(in: frame) {
@@ -244,6 +275,9 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
             effectiveDepth = rawLiDAR
         }
 
+        let voicePrefs = VoiceGuidanceSettingsStore.current()
+        let briefingStyle = voicePrefs.briefingStyle
+
         let focalLength = videoFieldOfView.flatMap { fov -> Double? in
             fov > 0 ? Double(frameSize.height) / 2 / tan(fov * .pi / 360) : nil
         }
@@ -258,7 +292,8 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
             gravity: gravity,
             walkingSpeed: walkingSpeed,
             focalLength: focalLength,
-            cameraYaw: cameraYaw
+            cameraYaw: cameraYaw,
+            briefingStyle: briefingStyle
         )
 
         // Pedestrian crosswalk signal reading & state tracking
@@ -275,7 +310,10 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
         var signalCommit: PedestrianSignalTracker.Commit?
         let signalNews = signalTracker.update(lamp: lamp, now: now, canSpeak: canSpeakSignal)
         if let signalNews {
-            result.prependSignalAnnouncement(signalNews.message, pan: signalPan)
+            let signalMessage = (briefingStyle == .concise)
+                ? ConciseBriefingFormatter.signal(signalNews.state)
+                : signalNews.message
+            result.prependSignalAnnouncement(signalMessage, pan: signalPan)
             signalCommit = signalTracker.lastCommit
         }
         if let mainSignal {
@@ -311,14 +349,47 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
         var brailleCommit: BrailleBlockTracker.Commit?
         if ranBrailleThisFrame,
            let message = brailleTracker.update(brailleMask, now: now, canSpeak: canSpeakBraille) {
-            let braillePan = BrailleBlockTracker.position(of: brailleMask).map(SpatialAudio.pan(for:)) ?? 0
-            result.appendSupplementarySentence(message, pan: braillePan)
+            let braillePos = BrailleBlockTracker.position(of: brailleMask)
+            let braillePan = braillePos.map(SpatialAudio.pan(for:)) ?? 0
+            let spokenBraille = (briefingStyle == .concise)
+                ? (braillePos.map(ConciseBriefingFormatter.braille) ?? message)
+                : message
+            result.appendSupplementarySentence(spokenBraille, pan: braillePan)
             brailleCommit = brailleTracker.lastCommit
         }
 
-        let rawDecision = GuidanceDecisionResolver.resolve(
-            GuidanceDecisionInput(result: result, signal: activeSignal?.state)
+        let viewHealth = viewHealthMonitor.update(
+            metrics: frameMetrics,
+            gravity: gravity,
+            rawDetections: detections,
+            hasOpenLiDAR: hasOpenLiDAR,
+            hasBraille: brailleMask != .empty,
+            hasDropOff: result.groundDropOff != nil,
+            hasActiveSignal: activeSignal != nil,
+            canSpeak: false,
+            now: now
         )
+
+        let rawDecision = GuidanceDecisionResolver.resolve(
+            GuidanceDecisionInput(
+                result: result,
+                signal: activeSignal?.state,
+                viewIssue: viewHealth.activeIssue
+            )
+        )
+        var viewHealthCommit: CameraViewHealthMonitor.Commit?
+        if rawDecision.action == .checkCamera,
+           let activeIssue = viewHealth.activeIssue,
+           result.voiceGuide.isEmpty,
+           let coaching = viewHealthMonitor.consumeSpokenCoaching(for: activeIssue, now: now) {
+            let coachingText = (briefingStyle == .concise)
+                ? ConciseBriefingFormatter.cameraIssue(activeIssue)
+                : coaching.message
+            result.appendSupplementarySentence(coachingText, pan: 0)
+            result.voiceUrgency = max(result.voiceUrgency, .medium)
+            viewHealthCommit = coaching.commit
+        }
+
         let previousTone = decisionStabilizer.current.tone
         let decision = decisionStabilizer.update(rawDecision, now: now)
         let escalated = decision.tone > previousTone && decision.tone >= .caution
@@ -395,7 +466,8 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
         let commit = LiveFrameCommit(
             speechToken: result.speechToken,
             brailleCommit: brailleCommit,
-            signalCommit: signalCommit
+            signalCommit: signalCommit,
+            viewHealthCommit: viewHealthCommit
         )
 
         return LiveFrameOutput(
@@ -410,7 +482,7 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
             hazardHaptic: hazardHaptic,
             hasNewGuide: hasNewGuide,
             shouldClearGuide: shouldClearGuide,
-            allowLiveLLM: budget.allowLiveLLM,
+            allowLiveLLM: budget.allowLiveLLM && briefingStyle == .natural,
             frameSize: frameSize,
             capturedAt: capturedAt,
             commit: commit

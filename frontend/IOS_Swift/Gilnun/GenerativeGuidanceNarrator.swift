@@ -515,9 +515,16 @@ nonisolated final class GenerativeGuidanceNarrator: @unchecked Sendable {
     }
 
     /// Synchronous 0-latency diverse Korean sentence composer (used directly for `< 1.1m` stop
-    /// reflexes and as the baseline / fallback for async LLM phrasing).
-    func composeImmediate(_ context: NarrationContext) -> String {
-        nlg.compose(context)
+    /// reflexes, concise keyword briefings, and as the baseline / fallback for async LLM phrasing).
+    func composeImmediate(_ context: NarrationContext, briefingStyle: VoiceBriefingStyle = .natural) -> String {
+        switch briefingStyle {
+        case .natural:
+            return nlg.compose(context)
+        case .concise:
+            let brief = ConciseBriefingFormatter.compose(context)
+            nlg.recordSpoken(brief)
+            return brief
+        }
     }
 
     var isLiveLLMAvailable: Bool {

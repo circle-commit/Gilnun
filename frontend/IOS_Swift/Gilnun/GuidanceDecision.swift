@@ -21,6 +21,8 @@ nonisolated struct GuidanceDecision: Equatable, Sendable {
         case bypassRight
         /// Something is in the way with no clearly open side.
         case slowDown
+        /// Camera lens is covered or device posture cannot see the walking path ahead.
+        case checkCamera
         /// The pedestrian light just turned green.
         case crossWithCare
         /// Nothing in the way.
@@ -37,6 +39,7 @@ nonisolated struct GuidanceDecision: Equatable, Sendable {
         case uncertainGreen
         case freshGreen
         case hazard
+        case viewIssue
         case clear
         case starting
     }
@@ -59,6 +62,8 @@ nonisolated struct GuidanceDecision: Equatable, Sendable {
     var distance: Double?
     /// Clear distance straight ahead, from the depth corridor, when known.
     var centerClearMeters: Double?
+    /// Active camera occlusion or posture issue when `action == .checkCamera`.
+    var viewIssue: CameraViewIssue? = nil
 
     var tone: Tone {
         switch action {
@@ -66,7 +71,7 @@ nonisolated struct GuidanceDecision: Equatable, Sendable {
             return .stop
         case .waitSignal:
             return reason == .uncertainGreen ? .caution : .stop
-        case .bypassLeft, .bypassRight, .slowDown:
+        case .bypassLeft, .bypassRight, .slowDown, .checkCamera:
             return .caution
         case .crossWithCare:
             return .go
@@ -75,8 +80,8 @@ nonisolated struct GuidanceDecision: Equatable, Sendable {
         }
     }
 
-    /// Generated (LLM) phrasing is never used for stop decisions: the fixed wording is faster and safer.
-    var allowsGenerativeRephrase: Bool { tone != .stop }
+    /// Generated (LLM) phrasing is never used for stop or camera-posture coaching decisions.
+    var allowsGenerativeRephrase: Bool { tone != .stop && action != .checkCamera }
 
     static let starting = GuidanceDecision(action: .proceed, reason: .starting)
     static let clear = GuidanceDecision(action: .proceed, reason: .clear)
@@ -95,11 +100,17 @@ nonisolated struct GuidanceDecisionInput {
     /// The sentence spoken this frame warns of a mover coming at the user (in line or crossing in).
     var isApproachWarning = false
     var voiceUrgency: RiskLevel = .low
+    /// Sustained camera lens occlusion or severe aiming tilt (`CameraViewHealthMonitor`).
+    var viewIssue: CameraViewIssue? = nil
 }
 
 nonisolated extension GuidanceDecisionInput {
     /// The decision input for one analyzed live frame plus the tracked crosswalk signal.
-    init(result: LiveSceneResult, signal: PedestrianSignalVisualState?) {
+    init(
+        result: LiveSceneResult,
+        signal: PedestrianSignalVisualState?,
+        viewIssue: CameraViewIssue? = nil
+    ) {
         self.init(
             detections: result.detections,
             closeObstacle: result.closeObstacle,
@@ -108,7 +119,8 @@ nonisolated extension GuidanceDecisionInput {
             signal: signal,
             isStopWarning: result.isStopWarning,
             isApproachWarning: result.isInLineApproach || result.withoutCrossing != nil,
-            voiceUrgency: result.voiceGuide.isEmpty ? .low : result.voiceUrgency
+            voiceUrgency: result.voiceGuide.isEmpty ? .low : result.voiceUrgency,
+            viewIssue: viewIssue
         )
     }
 }
@@ -208,6 +220,16 @@ nonisolated enum GuidanceDecisionResolver {
             return GuidanceDecision(action: .crossWithCare, reason: .freshGreen, subject: "보행 신호", centerClearMeters: center)
         }
 
+        // 7. Camera view blocked or aimed away from the walking path (prevents false-safe "앞길이 비어 있습니다").
+        if let issue = input.viewIssue {
+            return GuidanceDecision(
+                action: .checkCamera,
+                reason: .viewIssue,
+                subject: issue.shortSubject,
+                viewIssue: issue
+            )
+        }
+
         var clear = GuidanceDecision.clear
         clear.centerClearMeters = center
         return clear
@@ -270,9 +292,14 @@ nonisolated struct GuidanceDecisionStabilizer {
         }
         let hold: TimeInterval
         switch current.tone {
-        case .stop: hold = stopHold
-        case .caution: hold = cautionHold
-        case .go, .calm: hold = 0
+        case .stop:
+            hold = stopHold
+        case .caution:
+            // `CameraViewHealthMonitor` already applies a 0.30s clear window before releasing `.checkCamera`,
+            // so drop immediately here to deliver `< 0.4s` posture-recovery feedback.
+            hold = (current.action == .checkCamera) ? 0 : cautionHold
+        case .go, .calm:
+            hold = 0
         }
         if now - lastSeenAtCurrentTone >= hold {
             current = raw
@@ -292,7 +319,11 @@ nonisolated enum GuidanceDecisionCopy {
         case .flashingSignal: return "점멸 신호"
         case .uncertainGreen: return "신호 주의"
         case .freshGreen:     return "초록 신호"
+        case .viewIssue:      return "시야 확인"
         default: break
+        }
+        if d.action == .checkCamera {
+            return "시야 확인"
         }
         switch d.tone {
         case .stop:    return "정지"
@@ -314,6 +345,19 @@ nonisolated enum GuidanceDecisionCopy {
             return "오른편으로 비켜 가세요"
         case .slowDown:
             return "천천히 걸어 주세요"
+        case .checkCamera:
+            switch d.viewIssue {
+            case .lensCovered:
+                return "카메라가 가려져 있어요"
+            case .aimedTooLow:
+                return "휴대폰을 조금 들어 주세요"
+            case .aimedTooHigh:
+                return "휴대폰을 조금 내려 주세요"
+            case .tiltedSideways:
+                return "휴대폰을 세로로 세워 주세요"
+            case nil:
+                return "카메라 방향을 확인해 주세요"
+            }
         case .crossWithCare:
             return "좌우 확인 후 건너세요"
         case .proceed:
@@ -327,6 +371,14 @@ nonisolated enum GuidanceDecisionCopy {
         case .flashingSignal: return "횡단보도 녹색 점멸"
         case .uncertainGreen: return "켜진 시점을 모르는 초록불"
         case .freshGreen:     return "방금 초록불로 바뀜 · 차 소리 확인"
+        case .viewIssue:
+            switch d.viewIssue {
+            case .lensCovered:    return "렌즈 가림 감지"
+            case .aimedTooLow:    return "카메라 각도 낮음"
+            case .aimedTooHigh:   return "카메라 각도 높음"
+            case .tiltedSideways: return "카메라 가로 기울어짐"
+            case nil:             return d.subject ?? "카메라 시야 확인"
+            }
         case .starting:       return "카메라 준비 중"
         case .clear:
             if let m = d.centerClearMeters, m >= 2.6 {
@@ -366,6 +418,19 @@ nonisolated enum GuidanceDecisionCopy {
             return "언제 켜졌는지 몰라요. 다음 신호가 더 안전해요."
         case .freshGreen:
             return "초록불로 바뀌었어요. 차 소리를 확인하고 건너세요."
+        case .viewIssue:
+            switch d.viewIssue {
+            case .lensCovered:
+                return "렌즈 앞을 손이나 옷이 가리고 있는지 확인해 주세요."
+            case .aimedTooLow:
+                return "카메라가 발밑 바닥만 비추고 있어요."
+            case .aimedTooHigh:
+                return "카메라가 하늘이나 천장 쪽을 향하고 있어요."
+            case .tiltedSideways:
+                return "기기가 옆으로 기울어져 좌우 방향 안내가 어긋날 수 있어요."
+            case nil:
+                return "앞길이 보이도록 카메라 방향을 맞춰 주세요."
+            }
         case .dropOff:
             let noun = d.subject ?? "단차"
             let josa = subjectJosa(for: noun)
@@ -421,7 +486,7 @@ nonisolated enum GuidanceDecisionCopy {
             return towardRight.contains(where: sentence.contains)
         case .bypassRight:
             return towardLeft.contains(where: sentence.contains)
-        case .stop, .waitSignal, .slowDown:
+        case .stop, .waitSignal, .slowDown, .checkCamera:
             return allClear.contains(where: sentence.contains)
         case .crossWithCare, .proceed:
             return false

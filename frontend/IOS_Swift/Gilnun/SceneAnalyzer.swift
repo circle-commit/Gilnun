@@ -204,7 +204,8 @@ nonisolated final class SceneAnalyzer {
         gravity: (x: Double, y: Double, z: Double)? = nil,
         walkingSpeed: Double? = nil,
         focalLength: Double? = nil,
-        cameraYaw: Double? = nil
+        cameraYaw: Double? = nil,
+        briefingStyle: VoiceBriefingStyle = .natural
     ) -> LiveSceneResult {
         let frameWidth = Double(frameSize.width)
         let frameHeight = Double(frameSize.height)
@@ -361,7 +362,7 @@ nonisolated final class SceneAnalyzer {
                 narrationContexts.append(ctx)
                 spokenSentences.append(
                     SpokenSentence(
-                        text: narrator.composeImmediate(ctx),
+                        text: narrator.composeImmediate(ctx, briefingStyle: briefingStyle),
                         pan: SpatialAudio.pan(for: det.bbox, frameWidth: frameWidth)
                     )
                 )
@@ -389,12 +390,15 @@ nonisolated final class SceneAnalyzer {
                 secondaryPosition: prioritized.first?.position,
                 corridor: corridor
             )
-            let barrierText = narrator.composeImmediate(barrierCtx)
+            let barrierText = narrator.composeImmediate(barrierCtx, briefingStyle: briefingStyle)
             narrationContexts.insert(barrierCtx, at: 0)
             spokenSentences.insert(SpokenSentence(text: barrierText, pan: 0), at: 0)
         }
         if let dropWarning {
-            spokenSentences.insert(SpokenSentence(text: GroundDropOffTracker.message(for: dropWarning), pan: 0), at: 0)
+            let dropText = (useGenerativeNarration && briefingStyle == .concise)
+                ? ConciseBriefingFormatter.dropOff(dropWarning)
+                : GroundDropOffTracker.message(for: dropWarning)
+            spokenSentences.insert(SpokenSentence(text: dropText, pan: 0), at: 0)
         }
         if let warning {
             let insertAt = (dropWarning != nil && dropWarning!.distance < warning.distance) ? 1 : 0
@@ -416,7 +420,7 @@ nonisolated final class SceneAnalyzer {
                     corridor: corridor
                 )
                 narrationContexts.insert(warnCtx, at: min(insertAt, narrationContexts.count))
-                warnText = narrator.composeImmediate(warnCtx)
+                warnText = narrator.composeImmediate(warnCtx, briefingStyle: briefingStyle)
             } else {
                 warnText = CloseObstacleTracker.message(for: warning)
             }

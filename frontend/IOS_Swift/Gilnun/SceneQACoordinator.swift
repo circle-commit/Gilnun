@@ -72,6 +72,7 @@ final class SceneQACoordinator {
         let dropOff = liveState.dropOff
         let corridorProfile = liveState.corridorProfile
         let hasBraille = liveState.brailleMask.cells.contains(true)
+        let viewIssue = liveState.decision.viewIssue
         let baseHint = Self.sensorHint(from: liveState)
         let ocrMaxItems = OnDeviceSceneSummarizer.classifyIntent(for: cleanedQuestion) == .textOrSign ? 6 : 3
 
@@ -105,6 +106,7 @@ final class SceneQACoordinator {
                         corridorProfile: corridorProfile,
                         hasBraille: hasBraille,
                         signTexts: signTexts,
+                        viewIssue: viewIssue,
                         includeSetupTip: shouldIncludeTip
                     )
                     await MainActor.run {
@@ -190,6 +192,7 @@ final class SceneQACoordinator {
                     corridorProfile: corridorProfile,
                     hasBraille: hasBraille,
                     signTexts: signTexts,
+                    viewIssue: viewIssue,
                     includeSetupTip: false
                 )
                 await MainActor.run {
@@ -216,6 +219,7 @@ final class SceneQACoordinator {
                     corridorProfile: corridorProfile,
                     hasBraille: hasBraille,
                     signTexts: signTexts,
+                    viewIssue: viewIssue,
                     includeSetupTip: false
                 )
                 let fallback = "네트워크가 불안정해 온디바이스 답변으로 안내할게요. \(offlineFallback)"
@@ -232,6 +236,9 @@ final class SceneQACoordinator {
 
     static func sensorHint(from liveState: LiveUIState) -> String? {
         var parts: [String] = []
+        if let issue = liveState.decision.viewIssue {
+            parts.append("카메라 상태 주의: \(issue.shortSubject)")
+        }
         if let dropOff = liveState.dropOff {
             parts.append(String(format: "%@ 약 %.1fm", dropOff.heroHeadline, dropOff.distance))
         }

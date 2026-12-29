@@ -42,6 +42,7 @@ struct SceneQASettingsSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    voiceGuidanceCard
                     fieldCaptureCard
                     statusCard
                     personalKeyCard
@@ -82,6 +83,110 @@ struct SceneQASettingsSheet: View {
             }
         }
         .preferredColorScheme(.dark)
+    }
+
+    // MARK: - Voice Speed & Concise Briefing Personalization Card
+
+    private var voiceGuidanceCard: some View {
+        let prefs = cam.voicePreferences
+        return VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("음성 안내 설정")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+                Text("선택 즉시 선택한 속도와 말투로 미리 듣기가 재생됩니다.")
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundStyle(Color.white.opacity(0.60))
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("말하기 속도")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.75))
+
+                HStack(spacing: 8) {
+                    ForEach(VoiceSpeechRatePreset.allCases, id: \.rawValue) { preset in
+                        let isSelected = (prefs.speechRate == preset)
+                        Button {
+                            cam.setVoiceSpeechRate(preset)
+                        } label: {
+                            Text(preset.koreanTitle)
+                                .font(.system(size: 13, weight: isSelected ? .bold : .medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.82)
+                                .foregroundStyle(isSelected ? Self.obsidian : .white)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(
+                                    isSelected ? Color.white : Color.white.opacity(0.06),
+                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(
+                                            isSelected ? Color.white : Color.white.opacity(0.18),
+                                            lineWidth: 1
+                                        )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("말하기 속도 \(preset.koreanTitle)")
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("안내 방식")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.75))
+
+                VStack(spacing: 8) {
+                    ForEach(VoiceBriefingStyle.allCases, id: \.rawValue) { style in
+                        let isSelected = (prefs.briefingStyle == style)
+                        Button {
+                            cam.setVoiceBriefingStyle(style)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(style.koreanTitle)
+                                        .font(.system(size: 14, weight: .bold))
+                                        .foregroundStyle(isSelected ? Self.obsidian : .white)
+                                    Spacer()
+                                    if isSelected {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 12, weight: .bold))
+                                            .foregroundStyle(Self.obsidian)
+                                    }
+                                }
+                                Text(style.koreanExample)
+                                    .font(.system(size: 12, weight: .regular))
+                                    .lineSpacing(2)
+                                    .foregroundStyle(isSelected ? Self.obsidian.opacity(0.78) : Color.white.opacity(0.62))
+                                    .multilineTextAlignment(.leading)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 11)
+                            .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+                            .background(
+                                isSelected ? Color.white : Color.white.opacity(0.06),
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(
+                                        isSelected ? Color.white : Color.white.opacity(0.18),
+                                        lineWidth: 1
+                                    )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(style.koreanTitle). \(style.koreanExample)")
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    }
+                }
+            }
+        }
+        .monoCard()
     }
 
     // MARK: - Outdoor False-Positive / False-Negative Field Capture Card

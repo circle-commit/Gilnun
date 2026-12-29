@@ -34,6 +34,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     @Published private(set) var fieldFeedbackState: FieldFeedbackUIState = .initial(
         isQuickButtonVisible: FieldFeedbackRecorder.isQuickButtonVisible()
     )
+    @Published private(set) var voicePreferences: VoiceGuidancePreferences = VoiceGuidanceSettingsStore.current()
     @Published var isSceneQASettingsPresented = false
     @Published private(set) var performanceLevel: PerformanceLevel = .full
     @Published private(set) var isCameraDenied = false
@@ -970,7 +971,26 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             speechManager.speak(guide)
             return
         }
-        speechManager.speak(GuidanceDecisionCopy.spokenSummary(for: liveState.decision))
+        let summary = (voicePreferences.briefingStyle == .concise)
+            ? ConciseBriefingFormatter.decisionSummary(liveState.decision)
+            : GuidanceDecisionCopy.spokenSummary(for: liveState.decision)
+        speechManager.speak(summary)
+    }
+
+    func setVoiceSpeechRate(_ rate: VoiceSpeechRatePreset) {
+        VoiceGuidanceSettingsStore.setSpeechRate(rate)
+        let updated = VoiceGuidanceSettingsStore.current()
+        voicePreferences = updated
+        hapticManager.play(.modeChanged)
+        speechManager.speak(updated.briefingStyle.previewUtterance(rate: updated.speechRate))
+    }
+
+    func setVoiceBriefingStyle(_ style: VoiceBriefingStyle) {
+        VoiceGuidanceSettingsStore.setBriefingStyle(style)
+        let updated = VoiceGuidanceSettingsStore.current()
+        voicePreferences = updated
+        hapticManager.play(.modeChanged)
+        speechManager.speak(updated.briefingStyle.previewUtterance(rate: updated.speechRate))
     }
 
     // MARK: - Text Reading Mode (OCR)

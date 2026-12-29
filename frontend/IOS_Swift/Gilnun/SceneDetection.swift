@@ -20,6 +20,15 @@ nonisolated struct BoundingBox: Equatable {
         let union = area + other.area - intersection
         return union > 0 ? intersection / union : 0
     }
+
+    func union(with other: BoundingBox) -> BoundingBox {
+        BoundingBox(
+            x1: min(x1, other.x1),
+            y1: min(y1, other.y1),
+            x2: max(x2, other.x2),
+            y2: max(y2, other.y2)
+        )
+    }
 }
 
 /// One object found by the detector, before any guidance logic is applied.

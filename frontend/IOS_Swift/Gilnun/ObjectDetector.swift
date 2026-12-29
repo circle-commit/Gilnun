@@ -72,6 +72,18 @@ nonisolated final class ObjectDetector {
     let iouThreshold = 0.5
     let maxDetections = 20
 
+    /// Same-class containment ratio (`intersection / min(areaA, areaB)`) above which a nested
+    /// partial-object box (such as the visible nose of a partially occluded car vs. its full
+    /// amodal box at `IoU < 0.50`) is merged into one physical obstacle.
+    static let nestedContainmentThreshold = 0.85
+    /// Minimum `minArea / maxArea` ratio for same-class containment merge so a tiny distant object
+    /// seen behind a huge foreground vehicle is never swallowed.
+    static let nestedMinAreaRatio = 0.25
+    /// Tighter overlap requirements when merging cross-class vehicle duplicates (`car` / `truck` / `bus`).
+    static let crossVehicleContainmentThreshold = 0.90
+    static let crossVehicleMinIoU = 0.45
+    static let heavyVehicleLabels: Set<String> = ["car", "truck", "bus"]
+
     private let model: MLModel
     private let labels: [String]
     private let inputWidth: Int
@@ -177,7 +189,77 @@ nonisolated final class ObjectDetector {
             detections.append(RawDetection(label: label, confidence: bestScore, bbox: bbox))
         }
 
-        return Array(stableSorted(detections) { $0.confidence > $1.confidence }.prefix(maxDetections))
+        let deduplicated = Self.suppressNestedDuplicates(detections)
+        return Array(deduplicated.prefix(maxDetections))
+    }
+
+    /// Merges nested duplicate boxes emitted on a single physical obstacle (for example, a full
+    /// amodal vehicle box plus a smaller visible-nose box sitting just below the `0.50` IoU NMS
+    /// boundary, or dual `car`/`truck` boxes on one vehicle), while preserving distinct objects
+    /// and non-vehicle classes such as a `traffic_cone` or `person` in front of a parked car.
+    static func suppressNestedDuplicates(_ detections: [RawDetection]) -> [RawDetection] {
+        guard detections.count > 1 else { return detections }
+        let sorted = stableSorted(detections) { $0.confidence > $1.confidence }
+        var kept: [RawDetection] = []
+        kept.reserveCapacity(sorted.count)
+
+        for candidate in sorted {
+            let candidateArea = candidate.bbox.area
+            guard candidateArea > 0 else { continue }
+
+            var mergedIndex: Int?
+            for index in kept.indices {
+                let existing = kept[index]
+                let existingArea = existing.bbox.area
+                guard existingArea > 0 else { continue }
+
+                let sameLabel = (existing.label == candidate.label)
+                let bothHeavyVehicles = heavyVehicleLabels.contains(existing.label)
+                    && heavyVehicleLabels.contains(candidate.label)
+                guard sameLabel || bothHeavyVehicles else { continue }
+
+                let intersection = existing.bbox.intersectionArea(with: candidate.bbox)
+                guard intersection > 0 else { continue }
+
+                let minArea = min(existingArea, candidateArea)
+                let maxArea = max(existingArea, candidateArea)
+                let containment = intersection / minArea
+
+                let shouldMerge: Bool
+                if sameLabel {
+                    let areaRatio = minArea / maxArea
+                    shouldMerge = containment >= nestedContainmentThreshold
+                        && areaRatio >= nestedMinAreaRatio
+                } else {
+                    let iou = existing.bbox.intersectionOverUnion(with: candidate.bbox)
+                    shouldMerge = containment >= crossVehicleContainmentThreshold
+                        && iou >= crossVehicleMinIoU
+                }
+
+                if shouldMerge {
+                    mergedIndex = index
+                    break
+                }
+            }
+
+            if let idx = mergedIndex {
+                let existing = kept[idx]
+                // Preserve the full physical obstacle envelope when both boxes have comparable
+                // confidence so slight frame-to-frame confidence flips between a visible-part box
+                // and an amodal box cannot trigger a 2x `growthRatio` false approach spike.
+                if candidate.confidence >= existing.confidence * 0.70 {
+                    kept[idx] = RawDetection(
+                        label: existing.label,
+                        confidence: existing.confidence,
+                        bbox: existing.bbox.union(with: candidate.bbox)
+                    )
+                }
+            } else {
+                kept.append(candidate)
+            }
+        }
+
+        return kept
     }
 
     private func modelInputBuffer() throws -> CVPixelBuffer {

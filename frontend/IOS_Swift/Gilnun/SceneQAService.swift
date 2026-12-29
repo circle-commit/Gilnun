@@ -287,9 +287,18 @@ nonisolated enum OnDeviceSceneSummarizer {
         dropOff: GroundDropOff? = nil,
         hasBraille: Bool = false,
         signTexts: [String] = [],
+        viewIssue: CameraViewIssue? = nil,
         includeSetupTip: Bool = false
     ) -> String {
         var sentences: [String] = []
+
+        if detections.isEmpty, dropOff == nil, signalState == nil, signTexts.isEmpty, let viewIssue {
+            sentences.append(offlineViewIssueGuidance(for: viewIssue))
+            if includeSetupTip {
+                sentences.append("더 자세한 Gemini AI 장면 설명을 쓰려면 우측 상단 설정 버튼에서 무료 API 키를 연결해 주세요.")
+            }
+            return sentences.joined(separator: " ")
+        }
 
         if let dropOff {
             sentences.append(String(format: "전방 약 %.1f미터 앞에 %@ 구간이 있어요.", dropOff.distance, dropOff.heroHeadline))
@@ -432,9 +441,13 @@ nonisolated enum OnDeviceSceneSummarizer {
         corridorProfile: DepthCorridorProfile? = nil,
         hasBraille: Bool = false,
         signTexts: [String] = [],
+        viewIssue: CameraViewIssue? = nil,
         includeSetupTip: Bool = false
     ) -> String {
         let intent = classifyIntent(for: question)
+        if viewIssue == .lensCovered, detections.isEmpty, dropOff == nil, signalState == nil, signTexts.isEmpty {
+            return offlineViewIssueGuidance(for: .lensCovered)
+        }
         switch intent {
         case .signal:
             if let signalState {
@@ -518,7 +531,11 @@ nonisolated enum OnDeviceSceneSummarizer {
                     parts.append(String(format: "정면 통로가 약 %.1f미터 이상 열려 있어 그대로 이동하실 수 있어요.", profile.centerClearMeters))
                 }
             } else if parts.isEmpty {
-                parts.append("현재 전방에 감지된 장애물이 없어 앞길이 비어 있는 것으로 보여요.")
+                if let viewIssue {
+                    parts.append(offlineViewIssueGuidance(for: viewIssue))
+                } else {
+                    parts.append("현재 전방에 감지된 장애물이 없어 앞길이 비어 있는 것으로 보여요.")
+                }
             }
             return parts.joined(separator: " ")
 
@@ -529,8 +546,22 @@ nonisolated enum OnDeviceSceneSummarizer {
                 dropOff: dropOff,
                 hasBraille: hasBraille,
                 signTexts: signTexts,
+                viewIssue: viewIssue,
                 includeSetupTip: includeSetupTip
             )
+        }
+    }
+
+    private static func offlineViewIssueGuidance(for issue: CameraViewIssue) -> String {
+        switch issue {
+        case .lensCovered:
+            return "현재 카메라가 가려져 있어 앞길을 확인할 수 없어요. 렌즈 앞을 확인한 뒤 다시 질문해 주세요."
+        case .aimedTooLow:
+            return "현재 카메라가 발밑 바닥만 비추고 있어 앞길을 다 볼 수 없어요. 휴대폰을 조금 들어 정면을 비춰 주세요."
+        case .aimedTooHigh:
+            return "현재 카메라가 위쪽을 향하고 있어 바닥 장애물을 확인할 수 없어요. 휴대폰을 조금 내려 앞길을 비춰 주세요."
+        case .tiltedSideways:
+            return "현재 휴대폰이 옆으로 기울어져 있어요. 세로로 바로 세운 뒤 다시 확인해 주세요."
         }
     }
 
@@ -545,6 +576,7 @@ nonisolated enum OnDeviceSceneSummarizer {
         corridorProfile: DepthCorridorProfile? = nil,
         hasBraille: Bool = false,
         signTexts: [String] = [],
+        viewIssue: CameraViewIssue? = nil,
         includeSetupTip: Bool = false
     ) async -> String {
         let deterministic = answerQuestion(
@@ -555,6 +587,7 @@ nonisolated enum OnDeviceSceneSummarizer {
             corridorProfile: corridorProfile,
             hasBraille: hasBraille,
             signTexts: signTexts,
+            viewIssue: viewIssue,
             includeSetupTip: includeSetupTip
         )
 

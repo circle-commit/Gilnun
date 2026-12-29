@@ -398,7 +398,8 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
 
         if Self.isMutedInSimulator {
             isSilentSpeaking = true
-            let duration = max(1.0, Double(joinedText.count) * 0.11)
+            let rateScale = VoiceGuidanceSettingsStore.current().speechRate.durationScale
+            let duration = max(0.75, Double(joinedText.count) * 0.11 * rateScale)
             let work = DispatchWorkItem { [weak self] in
                 guard let self, self.playbackGeneration == generation else { return }
                 self.silentSpeechWorkItem = nil
@@ -440,11 +441,12 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private func configureUtterance(_ utterance: AVSpeechUtterance, for text: String) {
+        let prefs = VoiceGuidanceSettingsStore.current()
         utterance.volume = 1.0
-        utterance.rate = 0.50
+        utterance.rate = prefs.speechRate.utteranceRate
         utterance.voice = bestVoice(for: voiceLanguage(for: text))
         #if canImport(UIKit)
-        utterance.prefersAssistiveTechnologySettings = UIAccessibility.isVoiceOverRunning
+        utterance.prefersAssistiveTechnologySettings = UIAccessibility.isVoiceOverRunning && !prefs.hasExplicitSpeechRate
         #endif
     }
 

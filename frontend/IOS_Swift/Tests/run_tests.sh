@@ -35,7 +35,9 @@ xcrun swiftc -swift-version 5 -default-isolation MainActor -O \
     "$APP_DIR/ObjectDetector.swift" \
     "$APP_DIR/BrailleBlockSegmenter.swift" \
     "$APP_DIR/PedestrianSignal.swift" \
+    "$APP_DIR/CameraViewHealthMonitor.swift" \
     "$APP_DIR/GuidanceDecision.swift" \
+    "$APP_DIR/VoiceGuidanceSettings.swift" \
     "$APP_DIR/PerformanceGovernor.swift" \
     "$APP_DIR/SpatialAudio.swift" \
     "$APP_DIR/ShortcutRouter.swift" \
@@ -71,6 +73,7 @@ xcrun swiftc -swift-version 5 -default-isolation MainActor -O \
     "$TESTS_DIR/GuidanceDecisionTests.swift" \
     "$TESTS_DIR/PerformanceGovernorTests.swift" \
     "$TESTS_DIR/FieldFeedbackAndPipelineTests.swift" \
+    "$TESTS_DIR/CameraViewHealthAndNMSTests.swift" \
     "$TESTS_DIR/main.swift" \
     -o "$WORK_DIR/GilnunTests"
 
