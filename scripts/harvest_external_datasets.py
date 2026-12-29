@@ -194,6 +194,9 @@ COCO_RARE_QUOTAS: dict[str, int] = {
 }
 
 PORTRAIT_ANCHOR_PRIORITY: dict[str, int] = {
+    "crosswalk": 106,
+    "stairs": 106,
+    "door": 105,
     "wheelchair": 100,
     "stroller": 100,
     "traffic_cone": 98,
@@ -406,7 +409,7 @@ def write_sample(
         tmp.replace(img_out)
         return 1
 
-    if split == "ext_test":
+    if split in {"ext_test", "nav_test"}:
         if width > round(height * 9 / 16) + 4:
             left, right = compute_target_portrait_window(width, height, clipped_boxes, stem)
             prt_img = img_bgr[:, left:right]

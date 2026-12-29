@@ -60,8 +60,16 @@ NEW_CLASSES: list[str] = [
     "trash",         # 29: 노상 쓰레기 / 적치물
     "trash_bin",     # 30: 바퀴 달린 쓰레기 수거함 / 쓰레기통
 ]
+NAV_V4_CLASSES: list[str] = [
+    "crosswalk",     # 31: 횡단보도 노면 (줄무늬)
+    "door",          # 32: 건물·상점 출입문 / 유리문
+    "stairs",        # 33: 오르막·내리막 계단
+]
+SURFACE_OR_PORTAL_CLASSES: set[str] = set(NAV_V4_CLASSES)
 ALL_CLASSES: list[str] = BASE_CLASSES + NEW_CLASSES
+ALL_34_CLASSES: list[str] = ALL_CLASSES + NAV_V4_CLASSES
 CLASS_TO_ID: dict[str, int] = {name: idx for idx, name in enumerate(ALL_CLASSES)}
+ALL_34_CLASS_TO_ID: dict[str, int] = {name: idx for idx, name in enumerate(ALL_34_CLASSES)}
 
 # Classes whose frames are always kept (100%) from sidewalk shards to sharpen weak/rare recall.
 PRIORITY_CLASSES: set[str] = {
@@ -188,6 +196,14 @@ EXT_EXHAUSTIVE_BY_PREFIX: dict[str, set[str]] = {
         "person", "car", "truck", "bus", "bicycle", "motorcycle", "traffic_light", "traffic_sign",
         "bench", "potted_plant", "parking_meter", "table", "chair", "fire_hydrant", "carrier", "dog",
     },
+    "EXT4_ROD_": {
+        "person", "car", "truck", "bus", "bicycle", "motorcycle", "traffic_sign", "pole",
+        "bench", "tree_trunk", "potted_plant", "barricade", "chair", "fire_hydrant", "dog",
+        "power_controller", "traffic_cone", "trash_bin", "crosswalk", "stairs",
+    },
+    "EXT4_CDS_": {
+        "crosswalk",
+    },
 }
 
 # Clutter-prone indoor/foliage classes that must never be pseudo-labeled onto sparse external images (`EXT_OID_*`, `EXT_TACO_*`).
@@ -225,6 +241,23 @@ WEAK_HARD_MINE_CLASSES: set[str] = {
     "truck",
     "bus",
     "traffic_light",
+    "crosswalk",
+    "door",
+    "stairs",
+}
+
+NAV_TEST_SCORED_BY_PREFIX: dict[str, list[str]] = {
+    "EXT4_ROD_": [
+        "person", "car", "truck", "bus", "bicycle", "motorcycle", "traffic_sign", "pole",
+        "bench", "tree_trunk", "potted_plant", "barricade", "chair", "fire_hydrant", "dog",
+        "power_controller", "traffic_cone", "trash_bin", "crosswalk", "stairs",
+    ],
+    "EXT4_CDS_": [
+        "crosswalk",
+    ],
+    "EXT4_OID_": [
+        "door", "stairs",
+    ],
 }
 
 EXT_TEST_SCORED_BY_PREFIX: dict[str, list[str]] = {
@@ -333,6 +366,17 @@ def parse_args() -> argparse.Namespace:
         "--no-new-classes",
         action="store_true",
         help="Keep the 28-class schema instead of adding traffic_cone, trash, trash_bin.",
+    )
+    parser.add_argument(
+        "--include-nav-v4",
+        action="store_true",
+        help="Expand taxonomy from 31 to 34 classes by appending crosswalk (31), door (32), and stairs (33).",
+    )
+    parser.add_argument(
+        "--nav-specialist-teacher",
+        type=Path,
+        default=None,
+        help="Optional 34-class navigation specialist checkpoint to back-fill crosswalk/door/stairs on non-EXT4 train/val frames.",
     )
     parser.add_argument(
         "--extra-map",
@@ -787,15 +831,15 @@ def blocked_pseudo_classes_for_stem(
     if stem.startswith(("IN_", "NEG_")):
         return None
     if stem.startswith("Bbox_"):
-        # AI Hub 189 (`Bbox_*`) already has exhaustive 28-class human labels; only a 31-class teacher
-        # needs to fill in the 3 new classes (`traffic_cone`, `trash`, `trash_bin`).
-        if not (set(NEW_CLASSES) & teacher_class_set):
+        # AI Hub 189 (`Bbox_*`) already has exhaustive 28-class human labels; only a 31/34-class teacher
+        # needs to fill in classes beyond the base 28 (`traffic_cone`, `trash`, `trash_bin`, `crosswalk`, `door`, `stairs`).
+        if not ((set(NEW_CLASSES) | set(NAV_V4_CLASSES)) & teacher_class_set):
             return None
         return set(BASE_CLASSES)
-    if stem.startswith(("EXT_", "EXTW_", "EXT3_")):
+    if stem.startswith(("EXT_", "EXTW_", "EXT3_", "EXT4_")):
         for prefix, exhaustive_set in EXT_EXHAUSTIVE_BY_PREFIX.items():
             if stem.startswith(prefix):
-                extra = NON_EXHAUSTIVE_EXT_PSEUDO_BLOCK if prefix.endswith("_TACO_") else set()
+                extra = NON_EXHAUSTIVE_EXT_PSEUDO_BLOCK if prefix.endswith(("_TACO_", "_CDS_")) else set()
                 return exhaustive_set | KOREAN_ONLY_PSEUDO_BLOCK | extra
         return (present_gt_names or set()) | KOREAN_ONLY_PSEUDO_BLOCK | NON_EXHAUSTIVE_EXT_PSEUDO_BLOCK
     return set()
@@ -859,7 +903,7 @@ def pseudo_label_frames(args: argparse.Namespace, active_ids: dict[str, int]) ->
             ig_boxes = _read_yolo_boxes(ign_path)
             stem = img_path.stem
             is_fp = stem.startswith("FP_")
-            is_ext = stem.startswith(("EXT_", "EXTW_", "EXT3_"))
+            is_ext = stem.startswith(("EXT_", "EXTW_", "EXT3_", "EXT4_"))
             is_bbox = stem.startswith("Bbox_")
             present_gt_names = {id_to_active_name[c] for c, *_ in gt_boxes if c in id_to_active_name}
             blocked_classes = blocked_pseudo_classes_for_stem(stem, teacher_class_set, present_gt_names) or set()
@@ -905,8 +949,14 @@ def pseudo_label_frames(args: argparse.Namespace, active_ids: dict[str, int]) ->
 
                     if conf < min_conf:
                         continue
-                    if any(_overlaps(pred_box, tuple(b[1:])) for b in updated_gt):
-                        continue
+                    surface_portal_ids = {active_ids[c] for c in SURFACE_OR_PORTAL_CLASSES if c in active_ids}
+                    if cls_name in SURFACE_OR_PORTAL_CLASSES:
+                        # Crosswalks, stairs, and doors legitimately contain pedestrians/vehicles; only block duplicate surface/portal boxes.
+                        if any(b[0] in surface_portal_ids and _overlaps(pred_box, tuple(b[1:])) for b in updated_gt):
+                            continue
+                    else:
+                        if any(b[0] not in surface_portal_ids and _overlaps(pred_box, tuple(b[1:])) for b in updated_gt):
+                            continue
                     if any(_overlaps(pred_box, tuple(b[1:])) for b in ig_boxes):
                         continue
 
@@ -925,6 +975,132 @@ def pseudo_label_frames(args: argparse.Namespace, active_ids: dict[str, int]) ->
             print(f"Pseudo-labeled {done_now}/{len(candidates)} frames...")
 
     print(f"Pseudo-labeling done: added {sum(added_counts.values())} missing boxes, refined {upgraded_vehicles} truck/bus labels.")
+
+
+def apply_nav_specialist_pseudo_labels(args: argparse.Namespace, active_ids: dict[str, int]) -> set[str]:
+    """Back-fill high-confidence `crosswalk`, `door`, and `stairs` onto non-EXT4 train/val frames.
+
+    Returns `excluded_neg_stems`: empty-label `NEG_*` / `IN_*` indoor stems where the specialist detected
+    a probable unlabeled door/stair (`0.35 <= conf < 0.65`), which should be omitted from `train_balanced.txt`
+    so unlabeled background bedroom doors never act as false-negative suppression gradients.
+    """
+
+    spec_path = getattr(args, "nav_specialist_teacher", None)
+    if not spec_path:
+        return set()
+    spec_path = Path(spec_path)
+    if not spec_path.exists():
+        print(f"[!] Navigation specialist checkpoint not found at {spec_path}; skipping nav back-fill.")
+        return set()
+
+    nav_target_ids = {c: active_ids[c] for c in NAV_V4_CLASSES if c in active_ids}
+    if not nav_target_ids:
+        return set()
+
+    cache_file = args.output / ".nav_v4_specialist_pseudo.json"
+    if cache_file.exists():
+        cached = json.loads(cache_file.read_text(encoding="utf-8"))
+        excl = set(cached.get("excluded_neg_stems", []))
+        print(
+            f"Loaded cached nav-v4 specialist back-fill ({cache_file.name}): "
+            f"added={cached.get('added', {})}, excluded_neg_stems={len(excl)}"
+        )
+        return excl
+
+    from ultralytics import YOLO
+    from vision.device import default_device
+
+    model = YOLO(str(spec_path))
+    device = default_device()
+    surface_portal_ids = set(nav_target_ids.values())
+    excluded_neg_stems: set[str] = set()
+    added_counts: Counter = Counter()
+
+    candidates: list[tuple[str, Path]] = []
+    for split in ("train", "val"):
+        img_dir = args.output / "images" / split
+        if not img_dir.exists():
+            continue
+        for img_path in sorted(img_dir.glob("*.jpg")):
+            # EXT4_* frames already carry human ground-truth annotations for crosswalk/door/stairs.
+            if img_path.stem.startswith("EXT4_"):
+                continue
+            candidates.append((split, img_path))
+
+    if not candidates:
+        return set()
+
+    print(f"\n=== Running 34-class nav specialist back-fill on {len(candidates)} non-EXT4 train/val frames ===")
+    batch_sz = max(8, int(getattr(args, "pseudo_batch", 48)))
+    for start in range(0, len(candidates), batch_sz):
+        batch = candidates[start : start + batch_sz]
+        results = model.predict(
+            [str(p) for _, p in batch],
+            imgsz=getattr(args, "pseudo_imgsz", 960),
+            conf=0.35,
+            iou=0.50,
+            device=device,
+            verbose=False,
+        )
+        for (split, img_path), res in zip(batch, results):
+            stem = img_path.stem
+            lbl_path = args.output / "labels" / split / f"{stem}.txt"
+            ign_path = args.output / "ignore" / split / f"{stem}.txt"
+            gt_boxes = _read_yolo_boxes(lbl_path)
+            ig_boxes = _read_yolo_boxes(ign_path)
+            is_empty_neg = (not gt_boxes) and stem.startswith(("NEG_", "IN_"))
+            is_indoor_only = stem.startswith(("NEG_", "IN_"))
+
+            updated_gt = list(gt_boxes)
+            saw_uncertain_nav_on_neg = False
+
+            if res.boxes is not None and len(res.boxes):
+                for cls_t, conf_t, xyxyn_t in zip(res.boxes.cls, res.boxes.conf, res.boxes.xyxyn.tolist()):
+                    cname = model.names.get(int(cls_t))
+                    if cname not in nav_target_ids:
+                        continue
+                    # Never pseudo-label outdoor `crosswalk` onto indoor-only `NEG_` / `IN_` rooms.
+                    if is_indoor_only and cname == "crosswalk":
+                        continue
+                    conf = float(conf_t)
+                    pred_box = tuple(float(v) for v in xyxyn_t)
+                    if _box_area(pred_box) < 0.008:
+                        continue
+
+                    min_accept = 0.66 if is_indoor_only else 0.62
+                    if conf < min_accept:
+                        if is_empty_neg and split == "train" and cname in {"door", "stairs"}:
+                            saw_uncertain_nav_on_neg = True
+                        continue
+
+                    if any(b[0] in surface_portal_ids and _overlaps(pred_box, tuple(b[1:])) for b in updated_gt):
+                        continue
+                    if any(_overlaps(pred_box, tuple(b[1:])) for b in ig_boxes):
+                        continue
+
+                    updated_gt.append((nav_target_ids[cname], *pred_box))
+                    added_counts[cname] += 1
+
+            if updated_gt != gt_boxes:
+                lines = [_format_yolo_box(c, x1, y1, x2, y2) for c, x1, y1, x2, y2 in updated_gt]
+                lbl_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            elif saw_uncertain_nav_on_neg:
+                excluded_neg_stems.add(stem)
+
+        done_now = min(start + batch_sz, len(candidates))
+        if done_now % 2500 < batch_sz or done_now == len(candidates):
+            print(
+                f"  Nav specialist scanned {done_now}/{len(candidates)} frames "
+                f"(added={dict(added_counts)}, excluded_neg={len(excluded_neg_stems)})...",
+                flush=True,
+            )
+
+    cache_file.write_text(
+        json.dumps({"added": dict(added_counts), "excluded_neg_stems": sorted(excluded_neg_stems)}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(f"Nav specialist back-fill complete: added={dict(added_counts)}, excluded_neg_stems={len(excluded_neg_stems)}")
+    return excluded_neg_stems
 
 
 def parse_boost_classes(entries: list[str], class_ids: dict[str, int]) -> dict[int, float]:
@@ -1015,7 +1191,9 @@ def mine_hard_training_frames(args: argparse.Namespace, active_ids: dict[str, in
                         preds.append((active_ids[cname], float(conf_t), tuple(float(v) for v in xyxyn_t)))
 
             if is_empty_neg:
-                if any(conf >= 0.30 for _cid, conf, _b in preds):
+                # MS COCO (`NEG_COCO_*`) did not annotate `door` or `stairs`, so never punish those two on empty COCO rooms.
+                unlabeled_room_portal_ids = {active_ids[c] for c in ("door", "stairs") if c in active_ids}
+                if any(conf >= 0.30 and cid not in unlabeled_room_portal_ids for cid, conf, _b in preds):
                     hard_fp.add(img_path.stem)
                 continue
 
@@ -1049,11 +1227,17 @@ def mine_hard_training_frames(args: argparse.Namespace, active_ids: dict[str, in
     return hard_fn, hard_fp
 
 
-def write_lists_and_configs(args: argparse.Namespace, active_classes: list[str], norm_map: dict[str, str]) -> None:
+def write_lists_and_configs(
+    args: argparse.Namespace,
+    active_classes: list[str],
+    norm_map: dict[str, str],
+    excluded_neg_stems: set[str] | None = None,
+) -> None:
     names = dict(enumerate(active_classes))
     class_ids = {name: idx for idx, name in names.items()}
     boost_floors = parse_boost_classes(getattr(args, "boost_class", []) or [], class_ids)
     indoor_pos_repeat = max(1.0, float(getattr(args, "indoor_pos_repeat", 1.0)))
+    excluded_negs = excluded_neg_stems or set()
     hard_fn_stems, hard_fp_stems = mine_hard_training_frames(args, class_ids)
 
     train_dir = args.output / "images" / "train"
@@ -1099,6 +1283,8 @@ def write_lists_and_configs(args: argparse.Namespace, active_classes: list[str],
             if stem in hard_fp_stems:
                 factor = min(args.max_repeat, factor * 1.65)
         elif stem.startswith(("IN_", "NEG_")):
+            if stem in excluded_negs:
+                continue
             factor = max(1.0, args.neg_repeat)
             if stem in hard_fp_stems:
                 factor = min(args.max_repeat, factor * 2.25)
@@ -1200,14 +1386,38 @@ def write_lists_and_configs(args: argparse.Namespace, active_classes: list[str],
             encoding="utf-8",
         )
 
-    neg_train = sum(1 for p, s in classes_by_img.items() if not s)
-    in_train = sum(1 for p in classes_by_img if p.stem.startswith(("IN_", "NEG_")))
-    ext_train = sum(1 for p in classes_by_img if p.stem.startswith(("EXT_", "EXTW_", "EXT3_")))
+    nav_test_dir = args.output / "images" / "nav_test"
+    nav_cnt = len(list(nav_test_dir.glob("*.jpg"))) if nav_test_dir.exists() else 0
+    if nav_cnt > 0:
+        filtered_nav_prefix = {
+            pfx: [c for c in cls_list if c in class_ids]
+            for pfx, cls_list in NAV_TEST_SCORED_BY_PREFIX.items()
+        }
+        union_nav_scored = sorted(
+            {c for cls_list in filtered_nav_prefix.values() for c in cls_list},
+            key=class_ids.get,
+        )
+        nav_cfg = {
+            "nav_test": "images/nav_test",
+            "names": names,
+            "scored": union_nav_scored,
+            "scored_by_prefix": filtered_nav_prefix,
+        }
+        (args.output / "data_nav_test.yaml").write_text(
+            yaml.safe_dump(nav_cfg, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+
+    neg_train = sum(1 for p, s in classes_by_img.items() if not s and p.stem not in excluded_negs)
+    in_train = sum(1 for p in classes_by_img if p.stem.startswith(("IN_", "NEG_")) and p.stem not in excluded_negs)
+    ext_train = sum(1 for p in classes_by_img if p.stem.startswith(("EXT_", "EXTW_", "EXT3_", "EXT4_")))
     extw_train = sum(1 for p in classes_by_img if p.stem.startswith("EXTW_"))
     ext3_train = sum(1 for p in classes_by_img if p.stem.startswith("EXT3_"))
+    ext4_train = sum(1 for p in classes_by_img if p.stem.startswith("EXT4_"))
     print(f"\n=== Dataset Summary ({args.output}) ===")
     print(
-        f"Unique train: {len(train_imgs)} (external multi-domain: {ext_train} [weak-v2: {extw_train}, night-indoor-v3: {ext3_train}], "
+        f"Unique train: {len(train_imgs)} (external multi-domain: {ext_train} "
+        f"[weak-v2: {extw_train}, night-indoor-v3: {ext3_train}, nav-v4: {ext4_train}], "
         f"empty-label background: {neg_train}, indoor/hard-neg: {in_train}, "
         f"hard_fn={len(hard_fn_stems)}, hard_fp={len(hard_fp_stems)}) -> balanced epoch entries: {len(balanced_lines)}"
     )
@@ -1216,7 +1426,7 @@ def write_lists_and_configs(args: argparse.Namespace, active_classes: list[str],
     fp_cnt = len(list((args.output / "images" / "fp_test").glob("*.jpg"))) if (args.output / "images" / "fp_test").exists() else 0
     print(
         f"Held-out sidewalk test: {test_cnt} | First-person test: {fp_cnt} | "
-        f"Indoor test: {indoor_cnt} | External multi-domain test: {ext_cnt}"
+        f"Indoor test: {indoor_cnt} | External multi-domain test: {ext_cnt} | Navigation v4 test: {nav_cnt}"
     )
     print(f"\n{'id':<4}{'class':<26}{'train_imgs':>12}{'repeat':>8}{'epoch_entries':>15}")
     for cid, cname in names.items():
@@ -1254,7 +1464,12 @@ def restore_cache_tar(dataset_dir: Path, tar_path: Path) -> bool:
 
 def main() -> None:
     args = parse_args()
-    active_classes = BASE_CLASSES if args.no_new_classes else ALL_CLASSES
+    if args.no_new_classes:
+        active_classes = BASE_CLASSES
+    elif getattr(args, "include_nav_v4", False):
+        active_classes = ALL_34_CLASSES
+    else:
+        active_classes = ALL_CLASSES
     active_ids = {name: idx for idx, name in enumerate(active_classes)}
     norm_map = build_fp_category_map(args.extra_map, include_new_classes=not args.no_new_classes)
 
@@ -1263,13 +1478,16 @@ def main() -> None:
             restore_cache_tar(args.output, args.cache_tar)
         if not args.skip_pseudo:
             pseudo_label_frames(args, active_ids)
-        write_lists_and_configs(args, active_classes, norm_map)
+        excluded_negs = apply_nav_specialist_pseudo_labels(args, active_ids)
+        write_lists_and_configs(args, active_classes, norm_map, excluded_neg_stems=excluded_negs)
         return
 
     if not args.inspect_only and args.cache_tar and restore_cache_tar(args.output, args.cache_tar):
         if not args.skip_pseudo:
             pseudo_label_frames(args, active_ids)
-            write_lists_and_configs(args, active_classes, norm_map)
+        excluded_negs = apply_nav_specialist_pseudo_labels(args, active_ids)
+        if not args.skip_pseudo or excluded_negs:
+            write_lists_and_configs(args, active_classes, norm_map, excluded_neg_stems=excluded_negs)
         return
 
     api_key = get_api_key()

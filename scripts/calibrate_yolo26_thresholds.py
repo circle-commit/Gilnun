@@ -39,16 +39,18 @@ SWEEP_THRESHOLDS: list[float] = [
 TIER_A = {
     "car", "truck", "bus", "motorcycle", "scooter", "bicycle",
     "wheelchair", "stroller", "dog", "traffic_cone", "bollard",
-    "barricade", "fire_hydrant",
+    "barricade", "fire_hydrant", "stairs",
 }
 TIER_B = {
     "person", "trash_bin", "stop", "bench", "potted_plant",
     "kiosk", "parking_meter", "traffic_light_controller", "power_controller",
+    "crosswalk", "door",
 }
 
 OUTDOOR_ONLY_INDOOR_GUARD = {
     "car", "truck", "bus", "bicycle", "motorcycle", "scooter",
     "pole", "bollard", "barricade", "traffic_cone", "movable_signage", "stop",
+    "crosswalk",
 }
 
 
@@ -309,6 +311,7 @@ def main() -> None:
         ("fp31",       args.dataset_dir / "data_fp_test.yaml",       "fp_test"),
         ("indoor",     args.dataset_dir / "data_indoor_test.yaml",   "indoor_test"),
         ("ext",        args.dataset_dir / "data_ext_test.yaml",      "ext_test"),
+        ("nav34",      args.dataset_dir / "data_nav_test.yaml",      "nav_test"),
     ]
 
     calib_all: list[dict] = []
@@ -331,7 +334,7 @@ def main() -> None:
         for k, v in learned.items()
         if abs(v - CLASS_CONFIDENCE_THRESHOLDS.get(k, DEFAULT_CONFIDENCE_THRESHOLD)) >= 0.005
     }
-    print(f"\n=== Calibrated Threshold Adjustments ({len(changed)}/31 classes updated) ===", flush=True)
+    print(f"\n=== Calibrated Threshold Adjustments ({len(changed)}/{len(class_names)} classes updated) ===", flush=True)
     for k, diff in changed.items():
         print(f"  {k:<26}: {diff['old']:.2f} -> {diff['new']:.2f}", flush=True)
 
