@@ -292,7 +292,9 @@ def main() -> None:
 
     # 2. Harvest (or restore cached) v4 Navigation Delta (`EXT4_ROD_*`, `EXT4_CDS_*`, `EXT4_OID_*`)
     v4_nav_tar = drive_dir / "finetune_34c_v7_nav_delta.tar"
-    if v4_nav_tar.exists() and not any((dataset_dir / "images" / "train").glob("EXT4_*.jpg")):
+    if any((dataset_dir / "images" / "train").glob("EXT4_*.jpg")):
+        print("EXT4 navigation delta already unpacked on local NVMe — reusing!", flush=True)
+    elif v4_nav_tar.exists():
         unpack_tar_via_nvme(v4_nav_tar, dataset_dir.parent)
     else:
         run([
@@ -303,8 +305,16 @@ def main() -> None:
             "--workers", "28",
         ])
 
-    # 3. Fill 31-class sidewalk obstacle labels onto `EXT4_*` train/val frames using `v3_best`
+    v4_labels_cache_tar = drive_dir / "finetune_34c_v7_final_labels.tar"
+    v4_data_marker = dataset_dir / ".yolo26_v4_full34_dataset_ready"
     ext4_pseudo_marker = dataset_dir / ".yolo26_v4_base31_pseudo_done"
+    if not v4_data_marker.exists() and v4_labels_cache_tar.exists():
+        print(f"Restoring finalized 34-class labels & split lists from {v4_labels_cache_tar.name}...", flush=True)
+        unpack_tar_via_nvme(v4_labels_cache_tar, dataset_dir)
+        ext4_pseudo_marker.touch()
+        v4_data_marker.touch()
+
+    # 3. Fill 31-class sidewalk obstacle labels onto `EXT4_*` train/val frames using `v3_best`
     if not ext4_pseudo_marker.exists():
         run([
             "python3", "-u", "scripts/prepare_colab_finetune.py",
@@ -342,7 +352,6 @@ def main() -> None:
     assert spec_best.exists(), f"Missing nav specialist checkpoint at {spec_best}"
 
     # 5. Back-fill Korean crosswalks/doors/stairs & clean unlabeled room doors from NEG_COCO_*, plus hard mining
-    v4_data_marker = dataset_dir / ".yolo26_v4_full34_dataset_ready"
     if not v4_data_marker.exists():
         run([
             "python3", "-u", "scripts/prepare_colab_finetune.py",
@@ -374,6 +383,18 @@ def main() -> None:
             "--boost-class", "stroller=3.4",
         ])
         v4_data_marker.touch()
+        if not v4_labels_cache_tar.exists():
+            tmp_tar = pathlib.Path("/content") / v4_labels_cache_tar.name
+            with tarfile.open(tmp_tar, "w") as tar:
+                for rel in ("labels", "ignore"):
+                    if (dataset_dir / rel).exists():
+                        tar.add(dataset_dir / rel, arcname=rel)
+                for pat in ("*.txt", "*.yaml", ".hard_mined_*.json"):
+                    for fpath in dataset_dir.glob(pat):
+                        tar.add(fpath, arcname=fpath.name)
+            shutil.copy2(tmp_tar, v4_labels_cache_tar)
+            tmp_tar.unlink(missing_ok=True)
+            print(f"Cached finalized 34-class labels & split lists -> {v4_labels_cache_tar}", flush=True)
 
     # 6. Stage B: Full 34-class warm-start training from `yolo26m_31c_v3` (2 head-warmup + 10 full MuSGD epochs)
     out_project = str(drive_dir)

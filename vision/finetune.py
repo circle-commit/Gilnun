@@ -259,8 +259,22 @@ def finetune() -> None:
     run_dir = project / args.name
     last_pt = run_dir / "weights" / "last.pt"
 
+    device = args.device or default_device()
+    batch = args.batch if args.batch > 0 else auto_batch_size(device, imgsz=args.imgsz, weights_hint=str(args.weights))
+
     if last_pt.exists():
-        print(f"Found existing checkpoint at {last_pt}; resuming interrupted fine-tuning...")
+        print(f"Found existing checkpoint at {last_pt}; resuming interrupted fine-tuning (batch={batch})...")
+        try:
+            ckpt = torch.load(last_pt, map_location="cpu", weights_only=False)
+            if isinstance(ckpt, dict) and isinstance(ckpt.get("train_args"), dict):
+                prev_batch = ckpt["train_args"].get("batch")
+                if prev_batch != batch:
+                    ckpt["train_args"]["batch"] = batch
+                    torch.save(ckpt, last_pt)
+                    print(f"Updated resumed checkpoint batch size {prev_batch} -> {batch} for current GPU.")
+            del ckpt
+        except Exception as exc:
+            print(f"Note: kept existing train_args in {last_pt} ({exc}).")
         model = YOLO(str(last_pt))
         model.train(resume=True)
         print(f"Fine-tuning complete. Best checkpoint: {Path(model.trainer.save_dir) / 'weights' / 'best.pt'}")
@@ -276,8 +290,6 @@ def finetune() -> None:
     names_dict = config["names"]
     target_names = [names_dict[i] for i in range(len(names_dict))]
 
-    device = args.device or default_device()
-    batch = args.batch if args.batch > 0 else auto_batch_size(device, imgsz=args.imgsz, weights_hint=str(args.weights))
     amp = device not in {"cpu", "mps"}
 
     warmstart_path = project / f"{args.name}_warmstart.pt"
