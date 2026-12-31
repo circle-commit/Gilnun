@@ -185,6 +185,26 @@ struct SceneQASettingsSheet: View {
                     }
                 }
             }
+
+            Divider()
+                .overlay(Self.hairline)
+
+            Toggle(
+                isOn: Binding(
+                    get: { cam.isAutoNightTorchEnabled },
+                    set: { cam.setAutoNightTorchEnabled($0) }
+                )
+            ) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("야간 보행 자동 보조등")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Text("어두운 밤길에서 저전력 보조등을 켜고 주머니 속·발열 시 즉시 끕니다.")
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(Color.white.opacity(0.60))
+                }
+            }
+            .tint(Color(red: 0.196, green: 0.843, blue: 0.294))
         }
         .monoCard()
     }

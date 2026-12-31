@@ -1,0 +1,225 @@
+{
+  "weights": "/content/drive/MyDrive/gilnun_sidewalk/yolo26m_34c_v4/weights/best.pt",
+  "calibration_frames": 3594,
+  "untouched_verification_frames": 3532,
+  "changed_thresholds": {
+    "person": {
+      "old": 0.38,
+      "new": 0.22
+    },
+    "car": {
+      "old": 0.35,
+      "new": 0.38
+    },
+    "bus": {
+      "old": 0.32,
+      "new": 0.2
+    },
+    "bicycle": {
+      "old": 0.22,
+      "new": 0.28
+    },
+    "motorcycle": {
+      "old": 0.22,
+      "new": 0.18
+    },
+    "scooter": {
+      "old": 0.22,
+      "new": 0.18
+    },
+    "traffic_light": {
+      "old": 0.3,
+      "new": 0.45
+    },
+    "bollard": {
+      "old": 0.25,
+      "new": 0.18
+    },
+    "tree_trunk": {
+      "old": 0.42,
+      "new": 0.32
+    },
+    "movable_signage": {
+      "old": 0.55,
+      "new": 0.4
+    },
+    "potted_plant": {
+      "old": 0.25,
+      "new": 0.18
+    },
+    "stop": {
+      "old": 0.38,
+      "new": 0.4
+    },
+    "table": {
+      "old": 0.45,
+      "new": 0.4
+    },
+    "barricade": {
+      "old": 0.22,
+      "new": 0.18
+    },
+    "chair": {
+      "old": 0.45,
+      "new": 0.55
+    },
+    "carrier": {
+      "old": 0.45,
+      "new": 0.3
+    },
+    "dog": {
+      "old": 0.25,
+      "new": 0.28
+    },
+    "traffic_cone": {
+      "old": 0.25,
+      "new": 0.38
+    },
+    "trash_bin": {
+      "old": 0.22,
+      "new": 0.24
+    },
+    "crosswalk": {
+      "old": 0.25,
+      "new": 0.35
+    },
+    "door": {
+      "old": 0.25,
+      "new": 0.2
+    }
+  },
+  "thresholds": {
+    "person": 0.22,
+    "car": 0.38,
+    "truck": 0.25,
+    "bus": 0.2,
+    "bicycle": 0.28,
+    "motorcycle": 0.18,
+    "scooter": 0.18,
+    "wheelchair": 0.22,
+    "stroller": 0.25,
+    "traffic_light": 0.45,
+    "traffic_sign": 0.38,
+    "pole": 0.48,
+    "bollard": 0.18,
+    "bench": 0.25,
+    "tree_trunk": 0.32,
+    "movable_signage": 0.4,
+    "potted_plant": 0.18,
+    "parking_meter": 0.3,
+    "stop": 0.4,
+    "table": 0.4,
+    "barricade": 0.18,
+    "chair": 0.55,
+    "fire_hydrant": 0.25,
+    "kiosk": 0.3,
+    "carrier": 0.3,
+    "dog": 0.28,
+    "traffic_light_controller": 0.3,
+    "power_controller": 0.3,
+    "traffic_cone": 0.38,
+    "trash": 0.4,
+    "trash_bin": 0.24,
+    "crosswalk": 0.35,
+    "door": 0.2,
+    "stairs": 0.25
+  },
+  "untouched_verification_overall": {
+    "old_thresholds": {
+      "labels": 4169,
+      "tp": 3414,
+      "fp": 1203,
+      "recall": 0.8189014152074838,
+      "precision": 0.7394411955815464
+    },
+    "calibrated_thresholds": {
+      "labels": 4169,
+      "tp": 3427,
+      "fp": 1258,
+      "recall": 0.8220196689853682,
+      "precision": 0.7314834578441836
+    }
+  },
+  "untouched_verification_by_suite": {
+    "sidewalk28": {
+      "old_thresholds": {
+        "labels": 78,
+        "tp": 69,
+        "fp": 22,
+        "recall": 0.8846153846153846,
+        "precision": 0.7582417582417582
+      },
+      "calibrated_thresholds": {
+        "labels": 78,
+        "tp": 69,
+        "fp": 23,
+        "recall": 0.8846153846153846,
+        "precision": 0.75
+      }
+    },
+    "fp31": {
+      "old_thresholds": {
+        "labels": 2583,
+        "tp": 2287,
+        "fp": 831,
+        "recall": 0.8854045683313976,
+        "precision": 0.7334830019243105
+      },
+      "calibrated_thresholds": {
+        "labels": 2583,
+        "tp": 2291,
+        "fp": 869,
+        "recall": 0.8869531552458382,
+        "precision": 0.725
+      }
+    },
+    "indoor": {
+      "old_thresholds": {
+        "labels": 134,
+        "tp": 42,
+        "fp": 123,
+        "recall": 0.31343283582089554,
+        "precision": 0.2545454545454545
+      },
+      "calibrated_thresholds": {
+        "labels": 134,
+        "tp": 48,
+        "fp": 132,
+        "recall": 0.3582089552238806,
+        "precision": 0.26666666666666666
+      }
+    },
+    "ext": {
+      "old_thresholds": {
+        "labels": 1053,
+        "tp": 751,
+        "fp": 181,
+        "recall": 0.7132003798670465,
+        "precision": 0.805793991416309
+      },
+      "calibrated_thresholds": {
+        "labels": 1053,
+        "tp": 756,
+        "fp": 189,
+        "recall": 0.717948717948718,
+        "precision": 0.8
+      }
+    },
+    "nav34": {
+      "old_thresholds": {
+        "labels": 321,
+        "tp": 265,
+        "fp": 46,
+        "recall": 0.8255451713395638,
+        "precision": 0.8520900321543409
+      },
+      "calibrated_thresholds": {
+        "labels": 321,
+        "tp": 263,
+        "fp": 45,
+        "recall": 0.8193146417445483,
+        "precision": 0.8538961038961039
+      }
+    }
+  }
+}

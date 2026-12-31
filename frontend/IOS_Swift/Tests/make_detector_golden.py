@@ -27,13 +27,77 @@ if str(REPO_ROOT) not in sys.path:
 
 from vision.thresholds import NMS_CONFIDENCE_THRESHOLD, minimum_confidence  # noqa: E402
 
-WEIGHTS = REPO_ROOT / "runs/sidewalk/yolo26m_31c/weights/best.pt"
+WEIGHTS = REPO_ROOT / "runs/sidewalk/yolo26m_34c_v4/weights/best.pt"
 IMAGES_DIR = REPO_ROOT / "test_images"
 OUTPUT = Path(__file__).resolve().parent / "detector_golden.json"
 
 # Same thresholds the app passes to the Core ML / ONNX pipelines.
 IOU_THRESHOLD = 0.5
 MAX_DETECTIONS = 20
+HEAVY_VEHICLE_LABELS = {"car", "truck", "bus"}
+
+
+def _box_area(b: list[float]) -> float:
+    return max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+
+
+def _inter_area(a: list[float], b: list[float]) -> float:
+    return max(0.0, min(a[2], b[2]) - max(a[0], b[0])) * max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+
+
+def suppress_nested_duplicates(detections: list[dict]) -> list[dict]:
+    """Mirror `ObjectDetector.suppressNestedDuplicates` in Swift so golden fixtures match on-device post-NMS."""
+
+    if len(detections) <= 1:
+        return detections
+    ordered = sorted(detections, key=lambda d: float(d["confidence"]), reverse=True)
+    kept: list[dict] = []
+    for cand in ordered:
+        c_box = cand["bbox"]
+        c_area = _box_area(c_box)
+        if c_area <= 0:
+            continue
+        merged_idx = None
+        for idx, ex in enumerate(kept):
+            e_box = ex["bbox"]
+            e_area = _box_area(e_box)
+            if e_area <= 0:
+                continue
+            same_label = ex["label"] == cand["label"]
+            both_heavy = ex["label"] in HEAVY_VEHICLE_LABELS and cand["label"] in HEAVY_VEHICLE_LABELS
+            if not (same_label or both_heavy):
+                continue
+            inter = _inter_area(e_box, c_box)
+            if inter <= 0:
+                continue
+            min_a = min(e_area, c_area)
+            max_a = max(e_area, c_area)
+            containment = inter / min_a
+            if same_label:
+                should_merge = containment >= 0.85 and (min_a / max_a) >= 0.25
+            else:
+                union = e_area + c_area - inter
+                iou = inter / union if union > 0 else 0.0
+                should_merge = containment >= 0.90 and iou >= 0.45
+            if should_merge:
+                merged_idx = idx
+                break
+        if merged_idx is not None:
+            ex = kept[merged_idx]
+            if float(cand["confidence"]) >= float(ex["confidence"]) * 0.70:
+                e_box = ex["bbox"]
+                kept[merged_idx] = {
+                    **ex,
+                    "bbox": [
+                        round(min(e_box[0], c_box[0]), 2),
+                        round(min(e_box[1], c_box[1]), 2),
+                        round(max(e_box[2], c_box[2]), 2),
+                        round(max(e_box[3], c_box[3]), 2),
+                    ],
+                }
+        else:
+            kept.append(cand)
+    return kept
 
 
 def portrait_crop_rect(width: int, height: int) -> tuple[int, int, int, int]:
@@ -69,7 +133,7 @@ def main() -> None:
             verbose=False,
         )[0]
 
-        detections = [
+        raw_detections = [
             {
                 "label": result.names[int(box.cls[0].item())],
                 "confidence": round(float(box.conf[0].item()), 4),
@@ -77,7 +141,8 @@ def main() -> None:
             }
             for box in result.boxes
             if float(box.conf[0].item()) >= minimum_confidence(result.names[int(box.cls[0].item())])
-        ][:MAX_DETECTIONS]
+        ]
+        detections = suppress_nested_duplicates(raw_detections)[:MAX_DETECTIONS]
         cases.append(
             {
                 "image": str(image_path.relative_to(REPO_ROOT)),

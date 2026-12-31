@@ -1,0 +1,109 @@
+{
+  "sidewalk28": {
+    "yolo26m_v3_31c": {
+      "labels": 156,
+      "tp": 143,
+      "fp": 58,
+      "recall": 0.9166666666666666,
+      "precision": 0.7114427860696517
+    },
+    "yolo26m_v4_34c_calibrated": {
+      "labels": 156,
+      "tp": 140,
+      "fp": 51,
+      "recall": 0.8974358974358975,
+      "precision": 0.7329842931937173
+    },
+    "new_nav_classes": {}
+  },
+  "fp31": {
+    "yolo26m_v3_31c": {
+      "labels": 5328,
+      "tp": 4701,
+      "fp": 1697,
+      "recall": 0.8823198198198198,
+      "precision": 0.7347608627696155
+    },
+    "yolo26m_v4_34c_calibrated": {
+      "labels": 5328,
+      "tp": 4737,
+      "fp": 1722,
+      "recall": 0.8890765765765766,
+      "precision": 0.7333952624245239
+    },
+    "new_nav_classes": {}
+  },
+  "indoor": {
+    "yolo26m_v3_31c": {
+      "labels": 191,
+      "tp": 95,
+      "fp": 211,
+      "recall": 0.4973821989528796,
+      "precision": 0.3104575163398693
+    },
+    "yolo26m_v4_34c_calibrated": {
+      "labels": 191,
+      "tp": 77,
+      "fp": 169,
+      "recall": 0.4031413612565445,
+      "precision": 0.3130081300813008
+    },
+    "new_nav_classes": {}
+  },
+  "ext": {
+    "yolo26m_v3_31c": {
+      "labels": 2015,
+      "tp": 1427,
+      "fp": 310,
+      "recall": 0.7081885856079404,
+      "precision": 0.8215313759355211
+    },
+    "yolo26m_v4_34c_calibrated": {
+      "labels": 2015,
+      "tp": 1453,
+      "fp": 327,
+      "recall": 0.721091811414392,
+      "precision": 0.8162921348314607
+    },
+    "new_nav_classes": {}
+  },
+  "nav34": {
+    "yolo26m_v3_31c": {
+      "labels": 5,
+      "tp": 0,
+      "fp": 31,
+      "recall": 0.0,
+      "precision": 0.0
+    },
+    "yolo26m_v4_34c_calibrated": {
+      "labels": 678,
+      "tp": 579,
+      "fp": 108,
+      "recall": 0.8539823008849557,
+      "precision": 0.8427947598253275
+    },
+    "new_nav_classes": {
+      "crosswalk": {
+        "labels": 329,
+        "tp": 303,
+        "fp": 7,
+        "recall": 0.9209726443768997,
+        "precision": 0.9774193548387097
+      },
+      "door": {
+        "labels": 101,
+        "tp": 61,
+        "fp": 27,
+        "recall": 0.6039603960396039,
+        "precision": 0.6931818181818182
+      },
+      "stairs": {
+        "labels": 243,
+        "tp": 214,
+        "fp": 72,
+        "recall": 0.8806584362139918,
+        "precision": 0.7482517482517482
+      }
+    }
+  }
+}

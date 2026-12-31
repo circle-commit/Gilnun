@@ -1,18 +1,18 @@
-"""Per-class confidence thresholds for the 31-class sidewalk YOLO26m v3 detector.
+"""Per-class confidence thresholds for the 34-class sidewalk YOLO26m v4 detector.
 
-Calibrated on a leak-free 50/50 contiguous-block split across 6,551 multi-domain
-evaluation frames (`sidewalk28`, `fp31`, `indoor`, `ext`) using safety-weighted F_beta
-objectives and bounded hybrid safety guards:
-- Small & vulnerable ground/mobility hazards (`bicycle`, `motorcycle`, `wheelchair`,
-  `barricade`, `dog`, `trash_bin`) use the sensitive `0.22` floor.
-- Core safety & weak-class boosted hazards (`truck`, `scooter`, `stroller`, `bollard`,
-  `potted_plant`, `fire_hydrant`) use `0.25`; `bench` (`0.28`) and `bus`, `traffic_light`,
-  `parking_meter`, `kiosk`, `traffic_light_controller`, `power_controller`, `traffic_cone`
-  use `0.30`; `car` uses `0.32`.
-- Moderate-precision pedestrians & signage (`traffic_sign` `0.35`, `stop` `0.38`, `person`
-  `0.40`) trim background false positives without sacrificing safety recall.
-- High-clutter street & indoor furniture (`chair`, `trash` `0.42`, `tree_trunk`, `carrier`
-  `0.45`, `pole`, `table` `0.48`, `movable_signage` `0.55`) suppress visual & tracker chatter.
+Calibrated on a leak-free 50/50 contiguous-block split across all 5 multi-domain
+evaluation suites (`sidewalk28`, `fp31`, `indoor`, `ext`, `nav34`) using safety-weighted
+F_beta objectives and bounded hybrid safety guards (`OUTDOOR_ONLY_INDOOR_GUARD` on
+`crosswalk`, `bollard`, `traffic_sign`, `movable_signage`):
+- Small & vulnerable ground/mobility hazards (`motorcycle`, `scooter`, `bollard`,
+  `potted_plant`, `barricade`) use the sensitive `0.18` floor; `bus` and `door` use `0.20`;
+  `person` and `wheelchair` use `0.22`; `trash_bin` uses `0.24`.
+- Core elevation & vehicle hazards (`truck`, `stroller`, `bench`, `fire_hydrant`, `stairs`)
+  use `0.25`; `bicycle` and `dog` use `0.28`; `parking_meter`, `kiosk`, `carrier`,
+  `traffic_light_controller`, `power_controller` use `0.30`; `tree_trunk` uses `0.32`.
+- Outdoor navigation & signage (`crosswalk` `0.35`, `car`, `traffic_sign`, `traffic_cone`
+  `0.38`, `movable_signage`, `stop`, `table`, `trash` `0.40`, `traffic_light` `0.45`,
+  `pole` `0.48`, `chair` `0.55`) balance high recall with low indoor/street false alarms.
 
 Keep in sync with:
 - `frontend/IOS_Swift/Gilnun/ObjectDetector.swift`
@@ -24,37 +24,40 @@ from __future__ import annotations
 DEFAULT_CONFIDENCE_THRESHOLD: float = 0.25
 
 CLASS_CONFIDENCE_THRESHOLDS: dict[str, float] = {
-    "person": 0.38,
-    "car": 0.35,
+    "person": 0.22,
+    "car": 0.38,
     "truck": 0.25,
-    "bus": 0.32,
-    "bicycle": 0.22,
-    "motorcycle": 0.22,
-    "scooter": 0.22,
+    "bus": 0.20,
+    "bicycle": 0.28,
+    "motorcycle": 0.18,
+    "scooter": 0.18,
     "wheelchair": 0.22,
     "stroller": 0.25,
-    "traffic_light": 0.30,
+    "traffic_light": 0.45,
     "traffic_sign": 0.38,
     "pole": 0.48,
-    "bollard": 0.25,
+    "bollard": 0.18,
     "bench": 0.25,
-    "tree_trunk": 0.42,
-    "movable_signage": 0.55,
-    "potted_plant": 0.25,
+    "tree_trunk": 0.32,
+    "movable_signage": 0.40,
+    "potted_plant": 0.18,
     "parking_meter": 0.30,
-    "stop": 0.38,
-    "table": 0.45,
-    "barricade": 0.22,
-    "chair": 0.45,
+    "stop": 0.40,
+    "table": 0.40,
+    "barricade": 0.18,
+    "chair": 0.55,
     "fire_hydrant": 0.25,
     "kiosk": 0.30,
-    "carrier": 0.45,
-    "dog": 0.25,
+    "carrier": 0.30,
+    "dog": 0.28,
     "traffic_light_controller": 0.30,
     "power_controller": 0.30,
-    "traffic_cone": 0.25,
+    "traffic_cone": 0.38,
     "trash": 0.40,
-    "trash_bin": 0.22,
+    "trash_bin": 0.24,
+    "crosswalk": 0.35,
+    "door": 0.20,
+    "stairs": 0.25,
 }
 
 NMS_CONFIDENCE_THRESHOLD: float = min(

@@ -30,9 +30,12 @@ func runDetectorTests(modelURL: URL, goldenURL: URL, repoRoot: URL) {
         return
     }
 
-    expect(ObjectDetector.minimumConfidence(for: "trash_bin") == 0.22, "trash_bin uses calibrated 0.22 floor")
+    expect(ObjectDetector.minimumConfidence(for: "trash_bin") == 0.24, "trash_bin uses calibrated 0.24 floor")
     expect(ObjectDetector.minimumConfidence(for: "pole") == 0.48, "pole uses calibrated 0.48 floor")
-    expect(ObjectDetector.minimumConfidence(for: "movable_signage") == 0.55, "movable_signage uses calibrated 0.55 floor")
+    expect(ObjectDetector.minimumConfidence(for: "movable_signage") == 0.40, "movable_signage uses calibrated 0.40 floor")
+    expect(ObjectDetector.minimumConfidence(for: "crosswalk") == 0.35, "crosswalk uses calibrated 0.35 floor")
+    expect(ObjectDetector.minimumConfidence(for: "door") == 0.20, "door uses calibrated 0.20 floor")
+    expect(ObjectDetector.minimumConfidence(for: "stairs") == 0.25, "stairs uses calibrated 0.25 floor")
     expect(ObjectDetector.minimumConfidence(for: "unknown_future_class") == ObjectDetector.defaultConfidenceThreshold, "unknown labels fall back to default 0.25")
 
     let context = CIContext()

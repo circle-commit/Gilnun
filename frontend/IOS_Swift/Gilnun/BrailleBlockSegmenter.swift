@@ -159,32 +159,48 @@ nonisolated final class BrailleBlockSegmenter {
     }
 }
 
-/// Decides when to say where the braille blocks are. Speaks when blocks show up in the
-/// walking area (the lower part of the frame) for a few frames in a row, and again when
-/// they move to another side; stays quiet while they stay put.
+/// Forward trajectory of tactile guide blocks across the lower walking ground (`rows 32..<80`).
+nonisolated enum BraillePathTrend: String, Equatable, Sendable {
+    case straight
+    case curvingLeft
+    case curvingRight
+}
+
+/// Decides when to say where the braille blocks are and whether they bend left or right ahead.
+/// Speaks when blocks show up in the walking area (the lower part of the frame) for a few frames
+/// in a row, and again when they move to another side or bend into a corner; stays quiet while steady.
 nonisolated final class BrailleBlockTracker {
     /// Rows below this share of the frame height are the ground ahead of the user.
     static let walkingAreaTop = 0.4
     /// Blocks must cover this share of the whole frame inside the walking area.
     static let minimumShare = 0.01
+    /// Minimum horizontal shift (in mask columns out of 45) between near feet and forward ground to announce a bend.
+    static let curveShiftThresholdColumns = 7.5
+    /// Minimum active mask cells required in both near and forward bands before estimating curvature.
+    static let minimumBandCellsForCurve = 12
     /// A single frame wrongly shows blocks about 7% of the time on validation crops.
     static let framesToConfirm = 3
     /// About two seconds at five analyses a second before blocks count as gone.
     static let framesToLose = 10
     static let sideChangeInterval: TimeInterval = 4
 
+    nonisolated struct PathState: Equatable, Sendable {
+        let position: HorizontalPosition
+        let trend: BraillePathTrend
+    }
+
     /// What an announcement recorded, so `rollback(_:)` can undo it if it is never heard.
     nonisolated struct Commit {
-        fileprivate let position: HorizontalPosition
+        fileprivate let state: PathState
         fileprivate let time: TimeInterval
-        fileprivate let previousAnnounced: HorizontalPosition?
+        fileprivate let previousAnnounced: PathState?
         fileprivate let previousAnnouncement: TimeInterval
     }
 
-    private var candidate: HorizontalPosition?
+    private var candidate: PathState?
     private var candidateFrames = 0
     private var missedFrames = 0
-    private var announced: HorizontalPosition?
+    private var announced: PathState?
     private var lastAnnouncement: TimeInterval = -.infinity
     /// Recorded by the latest `update` that returned a sentence.
     private(set) var lastCommit: Commit?
@@ -204,7 +220,7 @@ nonisolated final class BrailleBlockTracker {
     /// The announcement was never heard: say it again the next time the blocks are confirmed.
     /// Does nothing once a later announcement or a reset replaced it.
     func rollback(_ commit: Commit) {
-        guard announced == commit.position, lastAnnouncement == commit.time else {
+        guard announced == commit.state, lastAnnouncement == commit.time else {
             withdrawnTimes = Array((withdrawnTimes + [commit.time]).suffix(8))
             return
         }
@@ -232,22 +248,23 @@ nonisolated final class BrailleBlockTracker {
             return nil
         }
 
+        let current = PathState(position: position, trend: Self.pathTrend(of: mask))
         missedFrames = 0
-        if position == candidate {
+        if current == candidate {
             candidateFrames += 1
         } else {
-            candidate = position
+            candidate = current
             candidateFrames = 1
         }
 
-        guard candidateFrames >= Self.framesToConfirm, position != announced, canSpeak else { return nil }
+        guard candidateFrames >= Self.framesToConfirm, current != announced, canSpeak else { return nil }
         if announced != nil, now - lastAnnouncement < Self.sideChangeInterval {
             return nil
         }
-        lastCommit = Commit(position: position, time: now, previousAnnounced: announced, previousAnnouncement: lastAnnouncement)
-        announced = position
+        lastCommit = Commit(state: current, time: now, previousAnnounced: announced, previousAnnouncement: lastAnnouncement)
+        announced = current
         lastAnnouncement = now
-        return Self.message(for: position)
+        return Self.message(for: current.position, trend: current.trend)
     }
 
     /// Side of the blocks in the walking area, or nil when there are too few there.
@@ -266,11 +283,58 @@ nonisolated final class BrailleBlockTracker {
         return HorizontalPosition(centerX: centerX, frameWidth: Double(BrailleMask.columns))
     }
 
-    static func message(for position: HorizontalPosition) -> String {
-        switch position {
-        case .left: return "왼쪽에 점자블록이 있어요."
-        case .center: return "앞에 점자블록이 있어요."
-        case .right: return "오른쪽에 점자블록이 있어요."
+    /// Compares horizontal centroid of forward walking rows (`32..<56`) against near-foot rows (`56..<80`)
+    /// to detect when tactile paving bends into a left or right corner ahead.
+    static func pathTrend(of mask: BrailleMask) -> BraillePathTrend {
+        let firstRow = Int((Double(BrailleMask.rows) * walkingAreaTop).rounded(.up))
+        let splitRow = firstRow + (BrailleMask.rows - firstRow) / 2
+
+        var forwardCount = 0
+        var forwardColSum = 0
+        for row in firstRow..<splitRow {
+            for col in 0..<BrailleMask.columns where mask[col, row] {
+                forwardCount += 1
+                forwardColSum += col
+            }
+        }
+
+        var nearCount = 0
+        var nearColSum = 0
+        for row in splitRow..<BrailleMask.rows {
+            for col in 0..<BrailleMask.columns where mask[col, row] {
+                nearCount += 1
+                nearColSum += col
+            }
+        }
+
+        guard forwardCount >= minimumBandCellsForCurve, nearCount >= minimumBandCellsForCurve else {
+            return .straight
+        }
+
+        let forwardMean = Double(forwardColSum) / Double(forwardCount)
+        let nearMean = Double(nearColSum) / Double(nearCount)
+        let shift = forwardMean - nearMean
+        if shift <= -curveShiftThresholdColumns {
+            return .curvingLeft
+        }
+        if shift >= curveShiftThresholdColumns {
+            return .curvingRight
+        }
+        return .straight
+    }
+
+    static func message(for position: HorizontalPosition, trend: BraillePathTrend = .straight) -> String {
+        switch trend {
+        case .curvingLeft:
+            return "점자블록이 왼쪽으로 꺾여 이어져요."
+        case .curvingRight:
+            return "점자블록이 오른쪽으로 꺾여 이어져요."
+        case .straight:
+            switch position {
+            case .left: return "왼쪽에 점자블록이 있어요."
+            case .center: return "앞에 점자블록이 있어요."
+            case .right: return "오른쪽에 점자블록이 있어요."
+            }
         }
     }
 }

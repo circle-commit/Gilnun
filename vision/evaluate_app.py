@@ -43,7 +43,7 @@ from vision.thresholds import (
 
 DEFAULT_DATA = Path("datasets/yolo_sidewalk/data.yaml")
 # The model in the app; pass --weights to score a new one against it.
-DEFAULT_WEIGHTS = Path("runs/sidewalk/yolo26m_31c/weights/best.pt")
+DEFAULT_WEIGHTS = Path("runs/sidewalk/yolo26m_34c_v4/weights/best.pt")
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
 
 # Same settings as frontend/IOS_Swift/Gilnun/ObjectDetector.swift and SceneAnalyzer.swift.

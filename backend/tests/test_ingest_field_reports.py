@@ -121,7 +121,8 @@ class IngestFieldReportsTests(unittest.TestCase):
             self.assertEqual(summary["countsByTag"]["false_positive"], 1)
             self.assertEqual(summary["countsByTag"]["false_negative"], 1)
             self.assertEqual(summary["topSubjectsByTag"]["false_positive"]["화분"], 1)
-            self.assertEqual(len(ORDERED_CLASSES), 31)
+            self.assertEqual(len(ORDERED_CLASSES), 34)
+            self.assertEqual(ORDERED_CLASSES[31:], ["crosswalk", "door", "stairs"])
 
             fp_stem = "FIELD_FP_report-20261227-140001-aa11bb"
             self.assertTrue((out_dir / "false_positive" / "images" / f"{fp_stem}.jpg").is_file())

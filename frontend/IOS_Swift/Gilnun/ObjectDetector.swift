@@ -18,41 +18,44 @@ nonisolated final class ObjectDetector {
     static let modelName = "SidewalkDetector"
     static let defaultConfidenceThreshold = 0.25
 
-    /// Per-class confidence thresholds calibrated for YOLO26m v3 across 6,551 held-out multi-domain
-    /// frames using safety-weighted F_beta objectives (keep in sync with `vision/thresholds.py`
-    /// and Android `ObjectDetector.kt`).
+    /// Per-class confidence thresholds calibrated for 34-class YOLO26m v4 across all 5 held-out
+    /// multi-domain suites using safety-weighted F_beta objectives (keep in sync with
+    /// `vision/thresholds.py` and Android `ObjectDetector.kt`).
     static let classConfidenceThresholds: [String: Double] = [
-        "person": 0.38,
-        "car": 0.35,
+        "person": 0.22,
+        "car": 0.38,
         "truck": 0.25,
-        "bus": 0.32,
-        "bicycle": 0.22,
-        "motorcycle": 0.22,
-        "scooter": 0.22,
+        "bus": 0.20,
+        "bicycle": 0.28,
+        "motorcycle": 0.18,
+        "scooter": 0.18,
         "wheelchair": 0.22,
         "stroller": 0.25,
-        "traffic_light": 0.30,
+        "traffic_light": 0.45,
         "traffic_sign": 0.38,
         "pole": 0.48,
-        "bollard": 0.25,
+        "bollard": 0.18,
         "bench": 0.25,
-        "tree_trunk": 0.42,
-        "movable_signage": 0.55,
-        "potted_plant": 0.25,
+        "tree_trunk": 0.32,
+        "movable_signage": 0.40,
+        "potted_plant": 0.18,
         "parking_meter": 0.30,
-        "stop": 0.38,
-        "table": 0.45,
-        "barricade": 0.22,
-        "chair": 0.45,
+        "stop": 0.40,
+        "table": 0.40,
+        "barricade": 0.18,
+        "chair": 0.55,
         "fire_hydrant": 0.25,
         "kiosk": 0.30,
-        "carrier": 0.45,
-        "dog": 0.25,
+        "carrier": 0.30,
+        "dog": 0.28,
         "traffic_light_controller": 0.30,
         "power_controller": 0.30,
-        "traffic_cone": 0.25,
+        "traffic_cone": 0.38,
         "trash": 0.40,
-        "trash_bin": 0.22,
+        "trash_bin": 0.24,
+        "crosswalk": 0.35,
+        "door": 0.20,
+        "stairs": 0.25,
     ]
 
     static let nmsConfidenceThreshold: Double = min(

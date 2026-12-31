@@ -230,8 +230,15 @@ nonisolated enum ConciseBriefingFormatter {
         return "전방 \(noun), 주의."
     }
 
-    static func braille(_ position: HorizontalPosition) -> String {
-        "\(position.koreanName) 점자블록."
+    static func braille(_ position: HorizontalPosition, trend: BraillePathTrend = .straight) -> String {
+        switch trend {
+        case .curvingLeft:
+            return "점자블록 왼쪽 꺾임."
+        case .curvingRight:
+            return "점자블록 오른쪽 꺾임."
+        case .straight:
+            return "\(position.koreanName) 점자블록."
+        }
     }
 
     static func cameraIssue(_ issue: CameraViewIssue) -> String {

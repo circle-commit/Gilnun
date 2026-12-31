@@ -3,17 +3,20 @@ import CoreImage
 import Foundation
 
 func runFieldFeedbackAndPipelineTests() {
-    // 1. 31-class index parity with ObjectDetector thresholds
-    expect(FieldFeedbackRecorder.orderedClassNames.count == 31, "field recorder: 31 ordered classes")
+    // 1. 34-class index parity with ObjectDetector thresholds
+    expect(FieldFeedbackRecorder.orderedClassNames.count == 34, "field recorder: 34 ordered classes")
     expect(
         Set(FieldFeedbackRecorder.orderedClassNames) == Set(ObjectDetector.classConfidenceThresholds.keys),
-        "field recorder: orderedClassNames matches ObjectDetector 31-class keys"
+        "field recorder: orderedClassNames matches ObjectDetector 34-class keys"
     )
     expect(FieldFeedbackRecorder.classIndex(for: "person") == 0, "field recorder: person is class 0")
     expect(FieldFeedbackRecorder.classIndex(for: "bollard") == 12, "field recorder: bollard is class 12")
     expect(FieldFeedbackRecorder.classIndex(for: "potted_plant") == 16, "field recorder: potted_plant is class 16")
     expect(FieldFeedbackRecorder.classIndex(for: "traffic_cone") == 28, "field recorder: traffic_cone is class 28")
     expect(FieldFeedbackRecorder.classIndex(for: "trash_bin") == 30, "field recorder: trash_bin is class 30")
+    expect(FieldFeedbackRecorder.classIndex(for: "crosswalk") == 31, "field recorder: crosswalk is class 31")
+    expect(FieldFeedbackRecorder.classIndex(for: "door") == 32, "field recorder: door is class 32")
+    expect(FieldFeedbackRecorder.classIndex(for: "stairs") == 33, "field recorder: stairs is class 33")
 
     // 2. Normalized YOLO label formatting
     let raw = RawDetection(

@@ -203,9 +203,9 @@ nonisolated enum FieldReportExportError: Error, Equatable {
 nonisolated final class FieldFeedbackRecorder: @unchecked Sendable {
     static let quickButtonDefaultsKey = "GilnunFieldQuickButtonVisible"
     static let folderName = "GilnunFieldReports"
-    static let modelIdentifier = "yolo26m_31c_v3"
+    static let modelIdentifier = "yolo26m_34c_v4"
 
-    /// Exact 31-class index mapping (`0...30`) matching `vision/thresholds.py` and `SidewalkDetector`.
+    /// Exact 34-class index mapping (`0...33`) matching `vision/thresholds.py` and `SidewalkDetector`.
     static let orderedClassNames: [String] = [
         "person",
         "car",
@@ -238,6 +238,9 @@ nonisolated final class FieldFeedbackRecorder: @unchecked Sendable {
         "traffic_cone",
         "trash",
         "trash_bin",
+        "crosswalk",
+        "door",
+        "stairs",
     ]
 
     private static let classIndexByName: [String: Int] = Dictionary(

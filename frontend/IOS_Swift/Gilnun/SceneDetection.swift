@@ -103,7 +103,7 @@ nonisolated enum DistanceLevel: String {
 }
 
 /// A detection enriched with the safety metadata used for live guidance.
-nonisolated struct SceneDetection {
+nonisolated struct SceneDetection: Equatable {
     let label: String
     let koreanLabel: String
     let confidence: Double

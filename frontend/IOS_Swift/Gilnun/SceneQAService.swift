@@ -403,6 +403,8 @@ nonisolated enum OnDeviceSceneSummarizer {
         (["트럭"], "트럭", ["truck"]),
         (["차량", "자동차", "차가", "차 있"], "차량", ["car", "truck", "bus"]),
         (["사람", "보행자"], "사람", ["person"]),
+        (["출입문", "유리문", "입구", "출구", "문 어디", "문이", "문 있"], "출입문", ["door"]),
+        (["횡단보도"], "횡단보도", ["crosswalk"]),
     ]
 
     static func classifyIntent(for rawQuestion: String?) -> QuestionIntent {
@@ -465,6 +467,9 @@ nonisolated enum OnDeviceSceneSummarizer {
             if detections.contains(where: { $0.label == "traffic_light" }) {
                 return "전방에 신호등은 보이지만 보행자 신호 불빛이 뚜렷하지 않아요. 정면으로 조금만 더 비춰 주세요."
             }
+            if let cw = detections.first(where: { $0.label == "crosswalk" }) {
+                return "\(cw.position.koreanName)에 횡단보도가 감지되지만 보행 신호등은 보이지 않아요. 좌우 차 소리를 꼭 확인해 주세요."
+            }
             return "현재 카메라 화면에서는 보행 신호등이 감지되지 않았어요. 횡단보도 맞은편 쪽으로 카메라를 들어 주세요."
 
         case .textOrSign:
@@ -487,6 +492,12 @@ nonisolated enum OnDeviceSceneSummarizer {
             if let dropOff {
                 let noun = dropOff.kind == .stairsDown ? "내려가는 계단" : "단차"
                 return String(format: "전방 약 %.1f미터 앞에 %@ 구간이 감지돼요. 발밑을 꼭 주의해 주세요.", dropOff.distance, noun)
+            }
+            if let stairs = detections.first(where: { $0.label == "stairs" }) {
+                if let meters = stairs.distanceMeters, meters > 0.2, meters < 12.0 {
+                    return String(format: "%@ 약 %.1f미터 앞에 계단이 감지돼요. 발밑을 꼭 주의해 주세요.", stairs.position.koreanName, meters)
+                }
+                return "\(stairs.position.koreanName)에 계단이 감지돼요. 발밑 단차를 꼭 주의해 주세요."
             }
             return "현재 전방에서는 뚜렷한 내리막 계단이나 단차가 감지되지 않았어요. 그래도 지팡이나 발끝으로 함께 확인해 주세요."
 

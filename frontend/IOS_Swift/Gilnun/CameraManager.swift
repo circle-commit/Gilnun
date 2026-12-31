@@ -35,6 +35,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         isQuickButtonVisible: FieldFeedbackRecorder.isQuickButtonVisible()
     )
     @Published private(set) var voicePreferences: VoiceGuidancePreferences = VoiceGuidanceSettingsStore.current()
+    @Published private(set) var isAutoNightTorchEnabled: Bool = LiveNightTorchController.isAutoNightTorchEnabled()
     @Published var isSceneQASettingsPresented = false
     @Published private(set) var performanceLevel: PerformanceLevel = .full
     @Published private(set) var isCameraDenied = false
@@ -502,6 +503,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
                     if self?.voiceRecognizer.isListening == true {
                         self?.cancelVoiceQuestion()
                     }
+                    self?.setTorch(.off)
                     self?.frameWatchdog.stop()
                     queue.async { traceBox.value?.flush() }
                 }
@@ -608,6 +610,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         if voiceRecognizer.isListening {
             cancelVoiceQuestion()
         }
+        setTorch(.off)
         cameraStopMessage = message
         mutateLiveState { $0.clearPerceptionOverlays(resetDecisionToStarting: true) }
         if currentMode == .textDescription {
@@ -871,6 +874,13 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             }
         }
 
+        if output.nightTorchDecision.didChange {
+            applyNightTorchLevel(output.nightTorchDecision.desiredTorchLevel)
+            if let torchNotice = output.nightTorchDecision.spokenNotice {
+                speechManager.speakNotice(torchNotice, priority: SpeechPriority(urgency: .low))
+            }
+        }
+
         // Single consolidated UI state mutation per analyzed frame!
         mutateLiveState { state in
             state.isRunning = true
@@ -991,6 +1001,29 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
         voicePreferences = updated
         hapticManager.play(.modeChanged)
         speechManager.speak(updated.briefingStyle.previewUtterance(rate: updated.speechRate))
+    }
+
+    func setAutoNightTorchEnabled(_ enabled: Bool) {
+        LiveNightTorchController.setAutoNightTorchEnabled(enabled)
+        isAutoNightTorchEnabled = enabled
+        if !enabled && currentMode == .liveAnalyzing {
+            setTorch(.off)
+        }
+        hapticManager.play(.modeChanged)
+        let message = enabled ? "야간 보행 자동 보조등을 켰습니다." : "야간 보행 자동 보조등을 껐습니다."
+        speechManager.speak(message)
+    }
+
+    private func applyNightTorchLevel(_ level: Float?) {
+        guard let device = videoDevice, device.hasTorch else { return }
+        if let level, level > 0 {
+            let clamped = min(max(level, 0.05), AVCaptureDevice.maxAvailableTorchLevel)
+            guard (try? device.lockForConfiguration()) != nil else { return }
+            _ = try? device.setTorchModeOn(level: clamped)
+            device.unlockForConfiguration()
+        } else if device.torchMode != .off {
+            setTorch(.off)
+        }
     }
 
     // MARK: - Text Reading Mode (OCR)

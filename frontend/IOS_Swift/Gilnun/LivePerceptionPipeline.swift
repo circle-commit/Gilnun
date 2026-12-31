@@ -9,21 +9,32 @@ nonisolated struct LiveFrameCommit: @unchecked Sendable {
     let brailleCommit: BrailleBlockTracker.Commit?
     let signalCommit: PedestrianSignalTracker.Commit?
     let viewHealthCommit: CameraViewHealthMonitor.Commit?
+    let landmarkCommit: NavigationLandmarkTracker.Commit?
+    let spotTextCommit: LiveSpotTextReader.Commit?
 
     init(
         speechToken: SceneAnalyzer.SpeechToken?,
         brailleCommit: BrailleBlockTracker.Commit?,
         signalCommit: PedestrianSignalTracker.Commit?,
-        viewHealthCommit: CameraViewHealthMonitor.Commit? = nil
+        viewHealthCommit: CameraViewHealthMonitor.Commit? = nil,
+        landmarkCommit: NavigationLandmarkTracker.Commit? = nil,
+        spotTextCommit: LiveSpotTextReader.Commit? = nil
     ) {
         self.speechToken = speechToken
         self.brailleCommit = brailleCommit
         self.signalCommit = signalCommit
         self.viewHealthCommit = viewHealthCommit
+        self.landmarkCommit = landmarkCommit
+        self.spotTextCommit = spotTextCommit
     }
 
     var isEmpty: Bool {
-        speechToken == nil && brailleCommit == nil && signalCommit == nil && viewHealthCommit == nil
+        speechToken == nil
+            && brailleCommit == nil
+            && signalCommit == nil
+            && viewHealthCommit == nil
+            && landmarkCommit == nil
+            && spotTextCommit == nil
     }
 }
 
@@ -38,6 +49,7 @@ nonisolated struct LiveFrameOutput: @unchecked Sendable {
     let activeSignal: ActivePedestrianSignal?
     let decision: GuidanceDecision
     let hazardHaptic: LiveHazardHaptic?
+    let nightTorchDecision: LiveNightTorchController.Decision
     let hasNewGuide: Bool
     let shouldClearGuide: Bool
     let allowLiveLLM: Bool
@@ -71,6 +83,9 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
     private let brailleTracker = BrailleBlockTracker()
     private let signalTracker = PedestrianSignalTracker()
     private let viewHealthMonitor = CameraViewHealthMonitor()
+    private let landmarkTracker = NavigationLandmarkTracker()
+    private let spotTextReader = LiveSpotTextReader()
+    private let nightTorchController = LiveNightTorchController()
     private var hazardHapticPolicy = LiveHazardHapticPolicy()
     private var decisionStabilizer = GuidanceDecisionStabilizer()
 
@@ -119,6 +134,9 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
         latestBrailleMask = .empty
         signalTracker.reset()
         viewHealthMonitor.reset()
+        landmarkTracker.reset()
+        spotTextReader.reset()
+        nightTorchController.reset()
         hazardHapticPolicy.reset()
         decisionStabilizer.reset()
         latestMonocularField = nil
@@ -136,6 +154,9 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
         latestBrailleMask = .empty
         signalTracker.reset()
         viewHealthMonitor.reset()
+        landmarkTracker.reset()
+        spotTextReader.reset()
+        nightTorchController.reset()
         hazardHapticPolicy.reset()
         decisionStabilizer.reset()
         lastSignalRect = nil
@@ -147,6 +168,9 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
         brailleTracker.reset()
         latestBrailleMask = .empty
         viewHealthMonitor.reset()
+        landmarkTracker.reset()
+        spotTextReader.reset()
+        nightTorchController.reset()
         decisionStabilizer.reset()
     }
 
@@ -162,6 +186,12 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
         }
         if let viewHealthCommit = commit.viewHealthCommit {
             viewHealthMonitor.rollback(viewHealthCommit)
+        }
+        if let landmarkCommit = commit.landmarkCommit {
+            landmarkTracker.rollback(landmarkCommit)
+        }
+        if let spotTextCommit = commit.spotTextCommit {
+            spotTextReader.rollback(spotTextCommit)
         }
     }
 
@@ -281,8 +311,9 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
         let focalLength = videoFieldOfView.flatMap { fov -> Double? in
             fov > 0 ? Double(frameSize.height) / 2 / tan(fov * .pi / 360) : nil
         }
+        let obstacleDetections = detections.filter { !NavigationLandmarkTracker.landmarkLabels.contains($0.label) }
         var result = sceneAnalyzer.analyze(
-            detections,
+            obstacleDetections,
             frameSize: frameSize,
             now: now,
             depth: effectiveDepth,
@@ -329,6 +360,33 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
             return ActivePedestrianSignal(state: visual, rect: rect)
         }()
 
+        // 34-class navigation landmarks (`stairs`, `crosswalk`, `door`)
+        let canSpeakLandmark = !result.isStopWarning && result.voiceUrgency < .critical
+        let allowCalmLandmarks = result.voiceGuide.isEmpty || (result.sentences.count < 2 && result.voiceUrgency < .high)
+        let landmark = landmarkTracker.update(
+            rawDetections: detections,
+            frameSize: frameSize,
+            depth: effectiveDepth,
+            monocularField: latestMonocularField,
+            monocularScale: monocularScaleEMA,
+            hasLiDARDropOff: result.groundDropOff != nil,
+            hasActiveSignal: activeSignal != nil,
+            briefingStyle: briefingStyle,
+            canSpeak: canSpeakLandmark,
+            allowCalmLandmarks: allowCalmLandmarks,
+            now: now
+        )
+        if let landmarkSpeech = landmark.spokenMessage {
+            if landmark.visualStairs?.isImmediateStop == true {
+                result.prependSignalAnnouncement(landmarkSpeech, pan: landmark.stereoPan)
+                result.isStopWarning = true
+                result.voiceUrgency = .critical
+            } else {
+                result.appendSupplementarySentence(landmarkSpeech, pan: landmark.stereoPan)
+                result.voiceUrgency = max(result.voiceUrgency, landmark.spokenUrgency)
+            }
+        }
+
         // Supplementary braille segmentation paced by `PerformanceGovernor`
         let brailleMask: BrailleMask
         var ranBrailleThisFrame = false
@@ -345,17 +403,37 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
             }
             brailleMask = .empty
         }
-        let canSpeakBraille = result.voiceGuide.isEmpty || result.voiceUrgency < .high
+        let canSpeakBraille = result.voiceGuide.isEmpty || (result.sentences.count < 2 && result.voiceUrgency < .high)
         var brailleCommit: BrailleBlockTracker.Commit?
         if ranBrailleThisFrame,
            let message = brailleTracker.update(brailleMask, now: now, canSpeak: canSpeakBraille) {
             let braillePos = BrailleBlockTracker.position(of: brailleMask)
+            let brailleTrend = BrailleBlockTracker.pathTrend(of: brailleMask)
             let braillePan = braillePos.map(SpatialAudio.pan(for:)) ?? 0
             let spokenBraille = (briefingStyle == .concise)
-                ? (braillePos.map(ConciseBriefingFormatter.braille) ?? message)
+                ? (braillePos.map { ConciseBriefingFormatter.braille($0, trend: brailleTrend) } ?? message)
                 : message
             result.appendSupplementarySentence(spokenBraille, pan: braillePan)
             brailleCommit = brailleTracker.lastCommit
+        }
+
+        // Paced ROI spot-OCR (`bus` route numbers, `traffic_sign` / `stop` / `kiosk` / `door` labels)
+        let spotCandidates = result.detections + landmark.sceneDetections
+        let allowSpotOCR = (budget.level <= .warm) && !isFrameOccluded && !result.isStopWarning
+        let canSpeakSpotText = result.voiceGuide.isEmpty || (result.sentences.count < 2 && result.voiceUrgency < .high)
+        let spotEval = spotTextReader.evaluate(
+            frame: frame,
+            detections: spotCandidates,
+            context: detector.context,
+            colorSpace: detector.colorSpace,
+            allowSpotOCR: allowSpotOCR,
+            canSpeak: canSpeakSpotText,
+            now: now
+        )
+        if let spokenSpot = spotEval.spokenMatch {
+            let spotText = (briefingStyle == .concise) ? spokenSpot.conciseSpeech : spokenSpot.naturalSpeech
+            let spotPan = SpatialAudio.pan(for: spokenSpot.bbox, frameWidth: Double(frameSize.width))
+            result.appendSupplementarySentence(spotText, pan: spotPan)
         }
 
         let viewHealth = viewHealthMonitor.update(
@@ -374,7 +452,8 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
             GuidanceDecisionInput(
                 result: result,
                 signal: activeSignal?.state,
-                viewIssue: viewHealth.activeIssue
+                viewIssue: viewHealth.activeIssue,
+                visualStairs: landmark.visualStairs
             )
         )
         var viewHealthCommit: CameraViewHealthMonitor.Commit?
@@ -389,6 +468,16 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
             result.voiceUrgency = max(result.voiceUrgency, .medium)
             viewHealthCommit = coaching.commit
         }
+
+        let nightTorchDecision = nightTorchController.evaluate(
+            meanLuma: frameMetrics?.meanLuma,
+            isFrameOccluded: isFrameOccluded,
+            activeViewIssue: viewHealth.activeIssue,
+            allowAutoTorch: budget.allowAutoTorch,
+            isUserEnabled: LiveNightTorchController.isAutoNightTorchEnabled(),
+            briefingStyle: briefingStyle,
+            now: now
+        )
 
         let previousTone = decisionStabilizer.current.tone
         let decision = decisionStabilizer.update(rawDecision, now: now)
@@ -434,8 +523,32 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
         }
         let shouldClearGuide = !hasNewGuide && now - lastLiveGuideTime > liveGuideDisplayDuration
 
-        let shown = stableSorted(result.detections) { GuidanceRules.displayRisk($0) > GuidanceRules.displayRisk($1) }
-        var boxes = Self.makeLiveBoxes(from: shown, imageSize: frameSize)
+        let shownObstacles = stableSorted(result.detections) { GuidanceRules.displayRisk($0) > GuidanceRules.displayRisk($1) }
+        let shown = shownObstacles + landmark.sceneDetections
+        var boxes = Self.makeLiveBoxes(from: shownObstacles, imageSize: frameSize)
+        if let lmDet = landmark.primaryDetection,
+           boxes.first.map({ $0.riskScore < lmDet.riskScore }) ?? true {
+            boxes = [
+                LiveGuidanceBox(
+                    rect: Self.normalizedRect(for: lmDet.bbox, imageSize: frameSize),
+                    riskScore: lmDet.riskScore,
+                    label: lmDet.koreanLabel,
+                    positionLabel: lmDet.position.koreanName,
+                    distanceText: lmDet.distanceMeters.map { String(format: "%.1fm", $0) }
+                ),
+            ]
+        }
+        if let activeMatch = spotEval.activeMatch,
+           let firstBox = boxes.first,
+           firstBox.label == SceneAnalyzer.koreanLabels[activeMatch.label] {
+            boxes[0] = LiveGuidanceBox(
+                rect: firstBox.rect,
+                riskScore: firstBox.riskScore,
+                label: activeMatch.displayBadge,
+                positionLabel: firstBox.positionLabel,
+                distanceText: firstBox.distanceText
+            )
+        }
         if let activeSignal, boxes.first.map({ $0.riskScore < max(55, activeSignal.state.minimumDisplayRisk) }) ?? true {
             let sigRisk = max(55, activeSignal.state.minimumDisplayRisk)
             boxes = [
@@ -449,14 +562,15 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
             ]
         }
 
-        let primaryDetection = shown.first
+        let primaryDetection = shownObstacles.first ?? landmark.sceneDetections.first
         let obstacleRisk = result.closeObstacle.map { $0.distance < 1.0 ? 90 : 70 } ?? 0
         let barrierRisk = result.corridorProfile?.unclassifiedBarrier.map { $0.distanceMeters < 1.15 ? 88 : 68 } ?? 0
         let dropOffRisk = result.groundDropOff?.displayRisk ?? 0
+        let visualStairsRisk = landmark.visualStairs.map { $0.isImmediateStop ? 90 : 72 } ?? 0
         let signalRisk = activeSignal?.state.minimumDisplayRisk ?? 0
         let riskScore = max(
-            max(primaryDetection.map(GuidanceRules.displayRisk) ?? 0, max(obstacleRisk, barrierRisk)),
-            max(signalRisk, dropOffRisk)
+            max(shownObstacles.first.map(GuidanceRules.displayRisk) ?? 0, max(obstacleRisk, barrierRisk)),
+            max(signalRisk, max(dropOffRisk, visualStairsRisk))
         )
         if riskScore >= displayedRiskScore || now - displayedRiskTime > riskDisplayHold {
             displayedRiskScore = riskScore
@@ -467,7 +581,9 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
             speechToken: result.speechToken,
             brailleCommit: brailleCommit,
             signalCommit: signalCommit,
-            viewHealthCommit: viewHealthCommit
+            viewHealthCommit: viewHealthCommit,
+            landmarkCommit: landmark.commit,
+            spotTextCommit: spotEval.commit
         )
 
         return LiveFrameOutput(
@@ -480,6 +596,7 @@ nonisolated final class LivePerceptionPipeline: @unchecked Sendable {
             activeSignal: activeSignal,
             decision: decision,
             hazardHaptic: hazardHaptic,
+            nightTorchDecision: nightTorchDecision,
             hasNewGuide: hasNewGuide,
             shouldClearGuide: shouldClearGuide,
             allowLiveLLM: budget.allowLiveLLM && briefingStyle == .natural,

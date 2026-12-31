@@ -18,7 +18,7 @@ _DEFAULT_MODEL_PATH = (
     _REPO_ROOT
     / "runs"
     / "sidewalk"
-    / "yolo26m_31c"
+    / "yolo26m_34c_v4"
     / "weights"
     / "best.pt"
 )
@@ -65,6 +65,9 @@ KOREAN_LABELS = {
     "traffic_cone": "라바콘",
     "trash": "쓰레기",
     "trash_bin": "쓰레기통",
+    "crosswalk": "횡단보도",
+    "door": "출입문",
+    "stairs": "계단",
 }
 
 

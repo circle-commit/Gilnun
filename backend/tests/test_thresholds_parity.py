@@ -22,12 +22,17 @@ from vision.thresholds import (  # noqa: E402
 
 
 class PerClassThresholdsParityTest(unittest.TestCase):
-    def test_covers_all_31_supported_classes(self) -> None:
+    def test_covers_all_34_supported_classes(self) -> None:
+        self.assertEqual(len(CLASS_CONFIDENCE_THRESHOLDS), 34)
         self.assertEqual(set(CLASS_CONFIDENCE_THRESHOLDS), set(vision_service.KOREAN_LABELS))
-        self.assertAlmostEqual(NMS_CONFIDENCE_THRESHOLD, 0.22)
-        self.assertAlmostEqual(minimum_confidence("trash_bin"), 0.22)
+        self.assertAlmostEqual(NMS_CONFIDENCE_THRESHOLD, 0.18)
+        self.assertAlmostEqual(minimum_confidence("bollard"), 0.18)
+        self.assertAlmostEqual(minimum_confidence("trash_bin"), 0.24)
         self.assertAlmostEqual(minimum_confidence("pole"), 0.48)
-        self.assertAlmostEqual(minimum_confidence("movable_signage"), 0.55)
+        self.assertAlmostEqual(minimum_confidence("movable_signage"), 0.40)
+        self.assertAlmostEqual(minimum_confidence("crosswalk"), 0.35)
+        self.assertAlmostEqual(minimum_confidence("door"), 0.20)
+        self.assertAlmostEqual(minimum_confidence("stairs"), 0.25)
         self.assertAlmostEqual(minimum_confidence("unknown_class"), DEFAULT_CONFIDENCE_THRESHOLD)
 
     def test_ios_and_android_threshold_tables_match_python(self) -> None:

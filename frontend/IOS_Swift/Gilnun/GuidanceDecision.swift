@@ -102,6 +102,8 @@ nonisolated struct GuidanceDecisionInput {
     var voiceUrgency: RiskLevel = .low
     /// Sustained camera lens occlusion or severe aiming tilt (`CameraViewHealthMonitor`).
     var viewIssue: CameraViewIssue? = nil
+    /// Visual staircase hazard detected by `NavigationLandmarkTracker` (`stairs`, active on non-LiDAR iPhones too).
+    var visualStairs: VisualStairsHazard? = nil
 }
 
 nonisolated extension GuidanceDecisionInput {
@@ -109,7 +111,8 @@ nonisolated extension GuidanceDecisionInput {
     init(
         result: LiveSceneResult,
         signal: PedestrianSignalVisualState?,
-        viewIssue: CameraViewIssue? = nil
+        viewIssue: CameraViewIssue? = nil,
+        visualStairs: VisualStairsHazard? = nil
     ) {
         self.init(
             detections: result.detections,
@@ -120,7 +123,8 @@ nonisolated extension GuidanceDecisionInput {
             isStopWarning: result.isStopWarning,
             isApproachWarning: result.isInLineApproach || result.withoutCrossing != nil,
             voiceUrgency: result.voiceGuide.isEmpty ? .low : result.voiceUrgency,
-            viewIssue: viewIssue
+            viewIssue: viewIssue,
+            visualStairs: visualStairs
         )
     }
 }
@@ -137,12 +141,19 @@ nonisolated enum GuidanceDecisionResolver {
         let top = input.detections.first
         let topRisk = top.map(GuidanceRules.displayRisk) ?? 0
 
-        // 1. Drop-off close ahead.
+        // 1. Drop-off or visual staircase close ahead.
         if let drop = input.dropOff, drop.distance < 1.2 || (drop.kind == .stairsDown && drop.distance < 1.8) {
             return GuidanceDecision(
                 action: .stop, reason: .dropOff,
                 subject: drop.kind == .stairsDown ? "내리막 계단" : "단차",
                 position: .center, distance: drop.distance, centerClearMeters: center
+            )
+        }
+        if let stairs = input.visualStairs, stairs.isImmediateStop {
+            return GuidanceDecision(
+                action: .stop, reason: .dropOff,
+                subject: "계단",
+                position: stairs.position, distance: stairs.distanceMeters, centerClearMeters: center
             )
         }
 
@@ -198,15 +209,19 @@ nonisolated enum GuidanceDecisionResolver {
 
         // 5. Something in the way: steer toward the open side when the depth corridor shows one.
         if let hazard = hazardSubject(input: input, top: top, topRisk: topRisk) {
-            let bypass = input.corridor?.safeBypass ?? .straight
             let action: GuidanceDecision.Action
-            switch bypass {
-            case .left:  action = .bypassLeft
-            case .right: action = .bypassRight
-            case .blocked:
-                action = topRisk >= moverStopDisplayRisk ? .stop : .slowDown
-            case .straight:
+            if hazard.reason == .dropOff {
                 action = .slowDown
+            } else {
+                let bypass = input.corridor?.safeBypass ?? .straight
+                switch bypass {
+                case .left:  action = .bypassLeft
+                case .right: action = .bypassRight
+                case .blocked:
+                    action = topRisk >= moverStopDisplayRisk ? .stop : .slowDown
+                case .straight:
+                    action = .slowDown
+                }
             }
             return GuidanceDecision(
                 action: action, reason: hazard.reason,
@@ -251,6 +266,9 @@ nonisolated enum GuidanceDecisionResolver {
         }
         if let drop = input.dropOff {
             return (.dropOff, drop.kind == .stairsDown ? "내리막 계단" : "단차", .center, drop.distance)
+        }
+        if let stairs = input.visualStairs {
+            return (.dropOff, "계단", stairs.position, stairs.distanceMeters)
         }
         return nil
     }
@@ -314,7 +332,11 @@ nonisolated enum GuidanceDecisionCopy {
     static func badge(for d: GuidanceDecision) -> String? {
         switch d.reason {
         case .dropOff where d.action == .stop:
-            return d.subject == "내리막 계단" ? "내리막 계단" : "단차 정지"
+            if d.subject == "내리막 계단" { return "내리막 계단" }
+            if d.subject == "계단" { return "계단 정지" }
+            return "단차 정지"
+        case .dropOff:
+            return (d.subject == "계단" || d.subject == "내리막 계단") ? "계단 주의" : "단차 주의"
         case .redSignal:      return "정지 신호"
         case .flashingSignal: return "점멸 신호"
         case .uncertainGreen: return "신호 주의"

@@ -120,6 +120,9 @@ nonisolated final class SceneAnalyzer {
         "traffic_cone": "라바콘",
         "trash": "쓰레기",
         "trash_bin": "쓰레기통",
+        "crosswalk": "횡단보도",
+        "door": "출입문",
+        "stairs": "계단",
     ]
 
     /// What the trackers recorded for one spoken sentence.
