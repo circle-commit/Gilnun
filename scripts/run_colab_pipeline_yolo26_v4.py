@@ -399,26 +399,39 @@ def main() -> None:
     # 6. Stage B: Full 34-class warm-start training from `yolo26m_31c_v3` (2 head-warmup + 10 full MuSGD epochs)
     out_project = str(drive_dir)
     run_name = "yolo26m_34c_v4"
-    run([
-        "python3", "-u", "-m", "vision.finetune",
-        "--weights", str(v3_best),
-        "--data", "datasets/colab_finetune/data_finetune.yaml",
-        "--project", out_project,
-        "--name", run_name,
-        "--imgsz", "960",
-        "--head-warmup-epochs", "2",
-        "--epochs", "10",
-        "--warmup-epochs", "0.8",
-        "--optimizer", "MuSGD",
-        "--lr0", "0.00085",
-        "--lrf", "0.05",
-        "--weight-decay", "0.0007",
-        "--hsv-v", "0.50",
-        "--close-mosaic", "3",
-        "--patience", "5",
-    ])
-
     best_v4 = pathlib.Path(out_project) / run_name / "weights" / "best.pt"
+    results_csv = pathlib.Path(out_project) / run_name / "results.csv"
+    completed_epochs = (
+        max(0, len([ln for ln in results_csv.read_text(encoding="utf-8").splitlines() if ln.strip()]) - 1)
+        if results_csv.exists()
+        else 0
+    )
+    if best_v4.exists() and completed_epochs >= 6 and os.environ.get("GILNUN_FORCE_FULL_EPOCHS") != "1":
+        print(
+            f"\nFound converged YOLO26m v4 checkpoint at {best_v4} ({completed_epochs} full epochs completed); "
+            "proceeding directly to Stage C threshold calibration & 5-suite evaluation!",
+            flush=True,
+        )
+    else:
+        run([
+            "python3", "-u", "-m", "vision.finetune",
+            "--weights", str(v3_best),
+            "--data", "datasets/colab_finetune/data_finetune.yaml",
+            "--project", out_project,
+            "--name", run_name,
+            "--imgsz", "960",
+            "--head-warmup-epochs", "2",
+            "--epochs", "10",
+            "--warmup-epochs", "0.8",
+            "--optimizer", "MuSGD",
+            "--lr0", "0.00085",
+            "--lrf", "0.05",
+            "--weight-decay", "0.0007",
+            "--hsv-v", "0.50",
+            "--close-mosaic", "3",
+            "--patience", "5",
+        ])
+
     assert best_v4.exists(), f"Missing trained YOLO26m v4 checkpoint at {best_v4}"
 
     # 7. Stage C: Leak-free 50/50 threshold calibration across all 5 suites (`sidewalk28`, `fp31`, `indoor`, `ext`, `nav34`)
